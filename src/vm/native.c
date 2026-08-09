@@ -24,6 +24,7 @@ typedef int socklen_t;
 #include <dirent.h>
 #include <strings.h>
 #include <netdb.h>
+#include <errno.h>
 typedef int SOCKET;
 #define INVALID_SOCKET -1
 #define SOCKET_ERROR -1
@@ -31,6 +32,32 @@ typedef int SOCKET;
 #define GET_CWD getcwd
 #define STRCASECMP strcasecmp
 #endif
+
+/* Returns 1 if something is already listening on 127.0.0.1:port. */
+static int port_in_use(int port) {
+    if (port <= 0 || port > 65535) return 0;
+#ifdef _WIN32
+    SOCKET probe = socket(AF_INET, SOCK_STREAM, 0);
+    if (probe == INVALID_SOCKET) return 0;
+    struct sockaddr_in addr;
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin_port = htons((unsigned short)port);
+    int connected = connect(probe, (struct sockaddr*)&addr, sizeof(addr));
+    closesocket(probe);
+    return connected == 0;
+#else
+    int probe = socket(AF_INET, SOCK_STREAM, 0);
+    if (probe < 0) return 0;
+    struct sockaddr_in addr;
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin_port = htons((unsigned short)port);
+    int connected = connect(probe, (struct sockaddr*)&addr, sizeof(addr));
+    close(probe);
+    return connected == 0;
+#endif
+}
 
 static int jts_argc = 0;
 static const char** jts_argv = NULL;
@@ -64,6 +91,7 @@ static bool native_print(int arg_count, Value* args, Value* result) {
         print_value(args[i]);
     }
     printf("\n");
+    fflush(stdout);
     *result = VOID_VAL;
     return true;
 }
@@ -610,19 +638,44 @@ static bool native_http_start(int arg_count, Value* args, Value* result) {
     int opt = 1;
     setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
 
-    struct sockaddr_in address;
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = INADDR_ANY;
-    address.sin_port = htons((unsigned short)port);
+    /* Bind to the requested port, or any free port if the requested one is
+       busy or unspecified (port <= 0 means "pick a free port starting at 8080"). */
+    int requested_port = port;
+    int start_port = (port <= 0) ? 8080 : port;
+    int bound_port = -1;
+    for (int try_port = start_port; try_port <= 65535; try_port++) {
+        if (port_in_use(try_port)) continue;
 
-    if (bind(server_fd, (struct sockaddr*)&address, sizeof(address)) == SOCKET_ERROR) {
-        fprintf(stderr, "JTS GO: Failed to bind to port %d\n", port);
+        struct sockaddr_in address;
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = INADDR_ANY;
+        address.sin_port = htons((unsigned short)try_port);
+
+        if (bind(server_fd, (struct sockaddr*)&address, sizeof(address)) != SOCKET_ERROR) {
+            bound_port = try_port;
+            break;
+        }
+
+#ifdef _WIN32
+        int bind_err = WSAGetLastError();
+        if (bind_err != WSAEADDRINUSE) break;
+#else
+        int bind_err = errno;
+        if (bind_err != EADDRINUSE) break;
+#endif
+    }
+
+    if (bound_port < 0) {
+        fprintf(stderr, "JTS GO: Failed to bind (no free port from %d up to 65535)\n", start_port);
         closesocket(server_fd);
 #ifdef _WIN32
         WSACleanup();
 #endif
         return false;
     }
+
+    server->port = bound_port;
+    port = bound_port;
 
     if (listen(server_fd, 10) == SOCKET_ERROR) {
         fprintf(stderr, "JTS GO: Failed to listen\n");
@@ -633,8 +686,14 @@ static bool native_http_start(int arg_count, Value* args, Value* result) {
         return false;
     }
 
-    printf("JTS GO HTTP Server running at http://localhost:%d\n", port);
+    printf("JTS GO HTTP Server running at http://localhost:%d\n", server->port);
+    if (requested_port <= 0) {
+        printf("(picked a free port)\n");
+    } else if (server->port != requested_port) {
+        printf("(port %d was in use, using free port %d)\n", requested_port, server->port);
+    }
     printf("Press Ctrl+C to stop\n\n");
+    fflush(stdout);
 
     server->running = true;
 

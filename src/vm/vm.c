@@ -984,6 +984,7 @@ static InterpretResult run(void) {
             Value value = pop();
             print_value(value);
             printf("\n");
+            fflush(stdout);
             break;
         }
 

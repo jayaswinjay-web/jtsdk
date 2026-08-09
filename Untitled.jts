@@ -1,0 +1,8 @@
+```jts
+func main()
+    http_server(8080)
+    http_route("/", "Hello, JTS GO!")
+    http_start()
+end
+
+main()
