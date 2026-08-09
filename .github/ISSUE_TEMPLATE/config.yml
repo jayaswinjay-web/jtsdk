@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/jayaswinjay-web/jtsdk/discussions
+    about: Ask questions, share ideas, and show off what you've built with JTS GO.
+  - name: JTS GO Website
+    url: https://jayaswinjay-web.github.io/jtsdk/
+    about: Check the official website, docs, and tutorials.

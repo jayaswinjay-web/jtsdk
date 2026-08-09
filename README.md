@@ -283,6 +283,8 @@ Contributions, feature requests, and bug reports are warmly welcome!
 
 - **GitHub Discussions**: Share ideas, showcase projects, and ask questions in [Discussions](https://github.com/jayaswinjay-web/jtsdk/discussions).
 - **Issue Tracker**: Submit bug reports and feature requests on [GitHub Issues](https://github.com/jayaswinjay-web/jtsdk/issues).
+- **Contributing Guide**: See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **Code of Conduct**: Be kind — see [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 
 ### Building from Source
 
