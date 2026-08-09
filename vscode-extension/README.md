@@ -6,7 +6,7 @@
 
 **Syntax highlighting · snippets · & debugging for the JTS GO language in VS Code.**
 
-[![Version](https://img.shields.io/badge/version-0.9.3-beta-6554E0?logo=visual-studio-code&logoColor=white)](https://github.com/jayaswinjay-web/jtsdk) [![VS Code Engine](https://img.shields.io/badge/VS%20Code-%3E%3D1.74.0-007ACC?logo=visual-studio-code&logoColor=white)](https://code.visualstudio.com/) [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+[![Version](https://img.shields.io/badge/version-0.9.3-6554E0?logo=visual-studio-code&logoColor=white)](https://github.com/jayaswinjay-web/jtsdk) [![VS Code Engine](https://img.shields.io/badge/VS%20Code-%3E%3D1.74.0-007ACC?logo=visual-studio-code&logoColor=white)](https://code.visualstudio.com/) [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 </div>
 
@@ -29,7 +29,7 @@
 
 ### Option 1: From VSIX (offline)
 
-1. Download the latest `.vsix` from [`/vscode-extension`](../vscode-extension) (e.g. `jts-go-0.9.3-beta.vsix`)
+1. Download the latest `.vsix` from [`/vscode-extension`](../vscode-extension) (e.g. `jts-go-0.9.3.vsix`)
 2. Open VS Code → `Ctrl+Shift+P` → **Extensions: Install from VSIX...**
 3. Select the downloaded file → reload window
 
@@ -167,6 +167,6 @@ MIT — see [LICENSE](LICENSE).
 
 <div align="center">
 
-**JTS GO Extension v0.9.3-beta** — built by [JayTech Solutions](https://github.com/jayaswinjay-web)
+**JTS GO Extension v0.9.3** — built by [JayTech Solutions](https://github.com/jayaswinjay-web)
 
 </div>

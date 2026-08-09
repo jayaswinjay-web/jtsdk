@@ -2,7 +2,7 @@
   "name": "jts-go",
   "displayName": "JTS GO",
   "description": "Syntax highlighting and language support for JTS GO programming language. Sets, bitwise operators, is/del/assert, list comprehensions, try/catch/finally, and more.",
-  "version": "0.9.3-beta",
+  "version": "0.9.3",
   "publisher": "jaytechsolutions",
   "author": {
     "name": "Jay Tech Solutions"
