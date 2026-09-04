@@ -45,15 +45,22 @@ static void print_version(void) {
 
 static void print_usage(const char* program_name) {
     printf("Usage:\n");
-    printf("  jtsc <file.jts>              Compile to bytecode (.jbc)\n");
-    printf("  jtsvm <file.jbc>             Run bytecode file\n");
-    printf("  jts <file.jts>               Compile and run\n");
-    printf("  jts                          Interactive REPL\n");
+    printf("  jts init                       Create a new JTS GO project in current folder\n");
+    printf("  jts new <name>                 Create a new file with starter template\n");
+    printf("  jts run <file.jts>             Compile and run a file\n");
+    printf("  jts build <file.jts>           Compile to bytecode (.jbc)\n");
+    printf("  jts <file.jts>                 Compile and run (same as run)\n");
+    printf("  jts                            Interactive REPL\n");
     printf("\nOptions:\n");
-    printf("  --version, -v                Show version\n");
-    printf("  --update, -u                 Update JTS GO to latest version\n");
-    printf("  --debug                      Run in debug adapter mode (for IDE integration)\n");
-    printf("  --help, -h                   Show this help\n");
+    printf("  --version, -v                  Show version\n");
+    printf("  --update, -u                   Update JTS GO to latest version\n");
+    printf("  --debug                        Run in debug adapter mode (for IDE integration)\n");
+    printf("  --help, -h                     Show this help\n");
+    printf("\nExamples:\n");
+    printf("  jts init                       Set up a new project\n");
+    printf("  jts new calculator             Create calculator.jts\n");
+    printf("  jts run main.jts               Run main.jts\n");
+    printf("  jts build main.jts             Compile to main.jbc\n");
 }
 
 static int run_update(void) {
@@ -413,6 +420,81 @@ static void debug_run_file(const char* path) {
     free_file(source);
 }
 
+static int jts_init(void) {
+    char cwd[1024];
+    _getcwd(cwd, sizeof(cwd));
+
+    /* main.jts */
+    FILE* f = fopen("main.jts", "r");
+    if (f) {
+        fclose(f);
+        fprintf(stderr, "Error: 'main.jts' already exists in this folder.\n");
+        fprintf(stderr, "Run 'jts init' in a new empty folder, or delete main.jts first.\n");
+        return 1;
+    }
+
+    f = fopen("main.jts", "w");
+    if (!f) {
+        fprintf(stderr, "Error: cannot create 'main.jts' — check folder permissions.\n");
+        return 1;
+    }
+    fprintf(f,
+        "# JTS GO project\n"
+        "# Run with: jts main.jts\n"
+        "\n"
+        "say(\"Hello from JTS GO!\")\n"
+        "\n"
+        "name = ask(\"What is your name? \")\n"
+        "say(\"Welcome, \" + name + \"!\")\n"
+    );
+    fclose(f);
+
+    printf("Created: main.jts\n");
+    printf("\nProject initialized in: %s\n", cwd);
+    printf("Run it with: jts main.jts\n");
+    return 0;
+}
+
+static int jts_new(const char* name) {
+    if (name == NULL || name[0] == '\0') {
+        fprintf(stderr, "Error: please provide a file name.\n");
+        fprintf(stderr, "Usage: jts new calculator\n");
+        return 1;
+    }
+
+    char path[1024];
+    snprintf(path, sizeof(path), "%s.jts", name);
+
+    FILE* f = fopen(path, "r");
+    if (f) {
+        fclose(f);
+        fprintf(stderr, "Error: '%s' already exists.\n", path);
+        return 1;
+    }
+
+    f = fopen(path, "w");
+    if (!f) {
+        fprintf(stderr, "Error: cannot create '%s'\n", path);
+        return 1;
+    }
+    fprintf(f,
+        "# %s\n"
+        "# Run with: jts %s\n"
+        "\n"
+        "say(\"%s\")\n"
+        "\n"
+        "# TODO: write your code here\n"
+        "name = ask(\"What is your name? \")\n"
+        "say(\"Hello, \" + name + \"!\")\n",
+        name, path, name
+    );
+    fclose(f);
+
+    printf("Created: %s\n", path);
+    printf("Run it with: jts %s\n", path);
+    return 0;
+}
+
 int main(int argc, const char* argv[]) {
     set_program_args(argc, argv);
     setup_vm_dirs(argc > 0 ? argv[0] : NULL);
@@ -441,6 +523,51 @@ int main(int argc, const char* argv[]) {
                 return 0;
             } else {
                 fprintf(stderr, "Usage: jts --debug <file.jts>\n");
+                return 1;
+            }
+        }
+        if (strcmp(argv[i], "init") == 0) {
+            return jts_init();
+        }
+        if (strcmp(argv[i], "new") == 0) {
+            if (i + 1 < argc) {
+                return jts_new(argv[i + 1]);
+            } else {
+                fprintf(stderr, "Usage: jts new <name>\n");
+                return 1;
+            }
+        }
+        if (strcmp(argv[i], "run") == 0) {
+            if (i + 1 < argc) {
+                i++;
+                // Build an args array where index 0 is a placeholder (skipped
+                // by args()), index 1 = script path, and 2..n are the params.
+                // So args() returns [script, param1, param2, ...] and the
+                // remaining params are NOT run as separate scripts.
+                const char** script_argv = (const char**)calloc(argc - i + 2, sizeof(char*));
+                int n = 0;
+                script_argv[n++] = argv[0];           // placeholder (exe path)
+                script_argv[n++] = argv[i];           // script path at index 1
+                for (int k = i + 1; k < argc; k++) {  // remaining params -> script args
+                    script_argv[n++] = argv[k];
+                }
+                script_argv[n] = NULL;
+                set_program_args(n, script_argv);
+                run_file(argv[i], TOOL_JTS);
+                free((void**)script_argv);
+                return 0;  // do not run remaining params as scripts
+            } else {
+                fprintf(stderr, "Usage: jts run <file.jts> [args...]\n");
+                return 1;
+            }
+        }
+        if (strcmp(argv[i], "build") == 0) {
+            if (i + 1 < argc) {
+                i++;
+                run_file(argv[i], TOOL_JTSC);
+                continue;
+            } else {
+                fprintf(stderr, "Usage: jts build <file.jts>\n");
                 return 1;
             }
         }

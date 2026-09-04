@@ -312,6 +312,10 @@ static void block(Compiler* compiler) {
             advance(compiler);
             continue;
         }
+        if (compiler->current.type == TOKEN_INDENT) {
+            advance(compiler);
+            continue;
+        }
         declaration(compiler);
     }
 

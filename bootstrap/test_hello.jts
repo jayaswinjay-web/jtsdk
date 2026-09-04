@@ -1,0 +1,17 @@
+# Hello World in JTS GO — bootstrapped
+say(42)
+say("Hello from JTS GO!")
+
+x = 10
+y = 20
+say(x + y)
+
+if x > 5
+    say("x is big")
+end
+
+i = 0
+while i < 5
+    say(i)
+    i += 1
+end

@@ -1,0 +1,636 @@
+# JTS GO Bootstrap Transpiler v2
+# Compiles .jts to .c. Runs on the C VM.
+# Usage: jts transpile.jts <input.jts> <output.c>
+
+# Token types
+TT_NUM = 1
+TT_STR = 2
+TT_ID = 3
+TT_PLUS = 4
+TT_MINUS = 5
+TT_STAR = 6
+TT_SLASH = 7
+TT_EQ = 8
+TT_EQEQ = 9
+TT_BANGEQ = 10
+TT_LESS = 11
+TT_LESSEQ = 12
+TT_GT = 13
+TT_GTEQ = 14
+TT_LPAREN = 15
+TT_RPAREN = 16
+TT_COMMA = 17
+TT_NEWLINE = 18
+TT_EOF = 19
+TT_PLUSEQ = 20
+TT_LBRACK = 21
+TT_RBRACK = 22
+TT_DOT = 23
+TT_AND = 24
+TT_OR = 25
+TT_NOT = 26
+TT_PCT = 27
+
+toks = []
+tpos = 0
+out = []
+
+func pk()
+    if tpos < len(toks)
+        return toks[tpos]
+    end
+    return [TT_EOF, ""]
+end
+
+func adv()
+    t = toks[tpos]
+    tpos += 1
+    return t
+end
+
+func emit(s)
+    append(out, s)
+end
+
+func ind(d)
+    s = ""
+    i = 0
+    while i < d
+        s = s + "    "
+        i += 1
+    end
+    return s
+end
+
+# ---- Scanner ----
+func scan(src)
+    p = 0
+    n = len(src)
+    while p < n
+        c = src.substring(p, p + 1)
+        if c == " " or c == "\t" or c == "\r"
+            p += 1
+        elif c == "#"
+            while p < n and src.substring(p, p + 1) != "\n"
+                p += 1
+            end
+        elif c == "\n"
+            append(toks, [TT_NEWLINE, ""])
+            p += 1
+        elif c >= "0" and c <= "9"
+            s = p
+            while p < n and ((src.substring(p, p + 1) >= "0" and src.substring(p, p + 1) <= "9") or src.substring(p, p + 1) == ".")
+                p += 1
+            end
+            append(toks, [TT_NUM, src.substring(s, p)])
+        elif c == '"'
+            p += 1
+            s = p
+            while p < n and src.substring(p, p + 1) != '"'
+                p += 1
+            end
+            v = src.substring(s, p)
+            if p < n
+                p += 1
+            end
+            append(toks, [TT_STR, v])
+        elif (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
+            s = p
+            while p < n
+                ch = src.substring(p, p + 1)
+                if (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_"
+                    p += 1
+                else
+                    break
+                end
+            end
+            w = src.substring(s, p)
+            if w == "true"
+                append(toks, [TT_NUM, "1"])
+            elif w == "false"
+                append(toks, [TT_NUM, "0"])
+            elif w == "and"
+                append(toks, [TT_AND, "and"])
+            elif w == "or"
+                append(toks, [TT_OR, "or"])
+            elif w == "not"
+                append(toks, [TT_NOT, "not"])
+            else
+                append(toks, [TT_ID, w])
+            end
+        elif c == "+" and p + 1 < n and src.substring(p + 1, p + 2) == "="
+            append(toks, [TT_PLUSEQ, "+="])
+            p += 2
+        elif c == "=" and p + 1 < n and src.substring(p + 1, p + 2) == "="
+            append(toks, [TT_EQEQ, "=="])
+            p += 2
+        elif c == "!" and p + 1 < n and src.substring(p + 1, p + 2) == "="
+            append(toks, [TT_BANGEQ, "!="])
+            p += 2
+        elif c == "<" and p + 1 < n and src.substring(p + 1, p + 2) == "="
+            append(toks, [TT_LESSEQ, "<="])
+            p += 2
+        elif c == ">" and p + 1 < n and src.substring(p + 1, p + 2) == "="
+            append(toks, [TT_GTEQ, ">="])
+            p += 2
+        elif c == "+"
+            append(toks, [TT_PLUS, "+"])
+            p += 1
+        elif c == "-"
+            append(toks, [TT_MINUS, "-"])
+            p += 1
+        elif c == "*"
+            append(toks, [TT_STAR, "*"])
+            p += 1
+        elif c == "/"
+            append(toks, [TT_SLASH, "/"])
+            p += 1
+        elif c == "%"
+            append(toks, [TT_PCT, "%"])
+            p += 1
+        elif c == "="
+            append(toks, [TT_EQ, "="])
+            p += 1
+        elif c == "<"
+            append(toks, [TT_LESS, "<"])
+            p += 1
+        elif c == ">"
+            append(toks, [TT_GT, ">"])
+            p += 1
+        elif c == "("
+            append(toks, [TT_LPAREN, "("])
+            p += 1
+        elif c == ")"
+            append(toks, [TT_RPAREN, ")"])
+            p += 1
+        elif c == ","
+            append(toks, [TT_COMMA, ","])
+            p += 1
+        elif c == "["
+            append(toks, [TT_LBRACK, "["])
+            p += 1
+        elif c == "]"
+            append(toks, [TT_RBRACK, "]"])
+            p += 1
+        elif c == "."
+            append(toks, [TT_DOT, "."])
+            p += 1
+        else
+            p += 1
+        end
+    end
+    append(toks, [TT_EOF, ""])
+end
+
+# ---- Expression parser (returns C string) ----
+func pexpr()
+    return por()
+end
+
+func por()
+    l = pand()
+    while pk()[0] == TT_OR
+        adv()
+        r = pand()
+        l = "(" + l + " || " + r + ")"
+    end
+    return l
+end
+
+func pand()
+    l = pnot()
+    while pk()[0] == TT_AND
+        adv()
+        r = pnot()
+        l = "(" + l + " && " + r + ")"
+    end
+    return l
+end
+
+func pnot()
+    if pk()[0] == TT_NOT
+        adv()
+        v = pcomp()
+        return "(!" + v + ")"
+    end
+    return pcomp()
+end
+
+func pcomp()
+    l = padd()
+    tt = pk()[0]
+    if tt == TT_EQEQ or tt == TT_BANGEQ or tt == TT_LESS or tt == TT_LESSEQ or tt == TT_GT or tt == TT_GTEQ
+        op = adv()[1]
+        r = padd()
+        if op == "=="
+            return "(" + l + " == " + r + ")"
+        elif op == "!="
+            return "(" + l + " != " + r + ")"
+        elif op == "<"
+            return "(" + l + " < " + r + ")"
+        elif op == "<="
+            return "(" + l + " <= " + r + ")"
+        elif op == ">"
+            return "(" + l + " > " + r + ")"
+        else
+            return "(" + l + " >= " + r + ")"
+        end
+    end
+    return l
+end
+
+func padd()
+    l = pmul()
+    while pk()[0] == TT_PLUS or pk()[0] == TT_MINUS
+        op = adv()[1]
+        r = pmul()
+        l = "(" + l + " " + op + " " + r + ")"
+    end
+    return l
+end
+
+func pmul()
+    l = pun()
+    while pk()[0] == TT_STAR or pk()[0] == TT_SLASH or pk()[0] == TT_PCT
+        op = adv()[1]
+        r = pun()
+        l = "(" + l + " " + op + " " + r + ")"
+    end
+    return l
+end
+
+func pun()
+    if pk()[0] == TT_MINUS
+        adv()
+        v = ppri()
+        return "(-" + v + ")"
+    end
+    if pk()[0] == TT_NOT
+        adv()
+        v = ppri()
+        return "(!" + v + ")"
+    end
+    return ppri()
+end
+
+func ppri()
+    t = pk()
+    tt = t[0]
+    tv = t[1]
+    if tt == TT_NUM
+        adv()
+        return tv
+    end
+    if tt == TT_STR
+        adv()
+        esc = ""
+        i = 0
+        while i < len(tv)
+            ch = tv.substring(i, i + 1)
+            if ch == "\n"
+                esc = esc + "\\n"
+            elif ch == "\t"
+                esc = esc + "\\t"
+            elif ch == '"'
+                esc = esc + "\\\""
+            elif ch == "\\"
+                esc = esc + "\\\\"
+            else
+                esc = esc + ch
+            end
+            i += 1
+        end
+        return '"' + esc + '"'
+    end
+    if tt == TT_LPAREN
+        adv()
+        e = pexpr()
+        adv() # consume )
+        return "(" + e + ")"
+    end
+    if tt == TT_LBRACK
+        # list literal [a, b, c] or []
+        adv() # [
+        if pk()[0] == TT_RBRACK
+            adv()
+            return "jts_new_list()"
+        end
+        e = pexpr()
+        while pk()[0] == TT_COMMA
+            adv()
+            e = e + ", " + pexpr()
+        end
+        adv() # ]
+        return "jts_new_list(" + e + ")"
+    end
+    if tt == TT_ID
+        adv()
+        nm = tv
+        if pk()[0] == TT_LPAREN
+            adv() # (
+            if nm == "say"
+                # say(): if arg is a string literal use say_str, else say_num
+                a = ""
+                if pk()[0] != TT_RPAREN
+                    if pk()[0] == TT_STR
+                        a = ppri()
+                        while pk()[0] == TT_COMMA
+                            adv()
+                            a = a + ", " + ppri()
+                        end
+                        adv() # )
+                        return "say_str(" + a + ")"
+                    else
+                        a = pexpr()
+                        while pk()[0] == TT_COMMA
+                            adv()
+                            a = a + ", " + pexpr()
+                        end
+                        adv() # )
+                        return "say_num(" + a + ")"
+                    end
+                end
+                adv() # )
+                return "say_str(\"\")"
+            end
+            if nm == "len"
+                a = pexpr()
+                adv() # )
+                return "jts_len(" + a + ")"
+            end
+            if nm == "append"
+                a = pexpr()
+                adv() # ,
+                b = pexpr()
+                adv() # )
+                return "jts_append(" + a + ", " + b + "),0"
+            end
+            if nm == "str"
+                a = pexpr()
+                adv() # )
+                return "jts_str(" + a + ")"
+            end
+            if nm == "ask"
+                a = pexpr()
+                adv() # )
+                return "ask_num(" + a + ")"
+            end
+            if nm == "type"
+                a = pexpr()
+                adv() # )
+                return "jts_type(" + a + ")"
+            end
+            if nm == "number"
+                a = pexpr()
+                adv() # )
+                return "atof(" + a + ")"
+            end
+            a = ""
+            if pk()[0] != TT_RPAREN
+                a = pexpr()
+                while pk()[0] == TT_COMMA
+                    adv()
+                    a = a + ", " + pexpr()
+                end
+            end
+            adv() # )
+            return nm + "(" + a + ")"
+        end
+        if pk()[0] == TT_LBRACK
+            # list indexing x[i]
+            adv() # [
+            idx = pexpr()
+            adv() # ]
+            return "jts_get(" + nm + ", (int)" + idx + ")"
+        end
+        return nm
+    end
+    say("Parse error: unexpected token " + tv)
+    exit(1)
+    return ""
+end
+
+# ---- Statement parser ----
+func pstmt(d)
+    t = pk()
+    tv = t[1]
+    if t[0] == TT_NEWLINE
+        adv()
+        return
+    end
+    if t[0] == TT_EOF
+        return
+    end
+    if tv == "func"
+        pfunc(d)
+        return
+    end
+    if tv == "if"
+        pif(d)
+        return
+    end
+    if tv == "while"
+        pwhile(d)
+        return
+    end
+    if tv == "for"
+        pfor(d)
+        return
+    end
+    if tv == "return"
+        adv()
+        if pk()[0] != TT_NEWLINE and pk()[0] != TT_EOF
+            e = pexpr()
+            emit(ind(d) + "return " + e + ";")
+        else
+            emit(ind(d) + "return;")
+        end
+        return
+    end
+    # Assignment or expression statement
+    passign(d)
+end
+
+func pfunc(d)
+    adv() # func
+    nm = adv()[1] # name
+    adv() # (
+    pars = ""
+    if pk()[0] != TT_RPAREN
+        p = adv()[1]
+        pars = "double " + p
+        while pk()[0] == TT_COMMA
+            adv()
+            p = adv()[1]
+            pars = pars + ", double " + p
+        end
+    end
+    adv() # )
+    if pk()[0] == TT_NEWLINE
+        adv()
+    end
+    emit(ind(d) + "double " + nm + "(" + pars + ") {")
+    pblock(d + 1)
+    emit(ind(d) + "}")
+    adv() # end
+end
+
+func pif(d)
+    adv() # if
+    c = pexpr()
+    emit(ind(d) + "if (" + c + ") {")
+    if pk()[0] == TT_NEWLINE
+        adv()
+    end
+    pblock(d + 1)
+    while pk()[1] == "elif"
+        adv()
+        ec = pexpr()
+        emit(ind(d) + "} else if (" + ec + ") {")
+        if pk()[0] == TT_NEWLINE
+            adv()
+        end
+        pblock(d + 1)
+    end
+    if pk()[1] == "else"
+        adv()
+        emit(ind(d) + "} else {")
+        if pk()[0] == TT_NEWLINE
+            adv()
+        end
+        pblock(d + 1)
+    end
+    emit(ind(d) + "}")
+    adv() # end
+end
+
+func pwhile(d)
+    adv() # while
+    c = pexpr()
+    emit(ind(d) + "while (" + c + ") {")
+    if pk()[0] == TT_NEWLINE
+        adv()
+    end
+    pblock(d + 1)
+    emit(ind(d) + "}")
+    adv() # end
+end
+
+func pfor(d)
+    adv() # for
+    vn = adv()[1] # var
+    adv() # of
+    # Check if next is IDENT + "to" (range)
+    if pk()[0] == TT_ID and tpos + 2 < len(toks) and toks[tpos + 1][1] == "to"
+        nm = adv()[1]
+        adv() # to
+        ep = pexpr()
+        emit(ind(d) + "for (int " + vn + " = " + nm + "; " + vn + " < " + ep + "; " + vn + "++) {")
+        if pk()[0] == TT_NEWLINE
+            adv()
+        end
+        pblock(d + 1)
+        emit(ind(d) + "}")
+        adv() # end
+        return
+    end
+    # Range from 0 to N
+    ep = pexpr()
+    emit(ind(d) + "for (int " + vn + " = 0; " + vn + " < " + ep + "; " + vn + "++) {")
+    if pk()[0] == TT_NEWLINE
+        adv()
+    end
+    pblock(d + 1)
+    emit(ind(d) + "}")
+    adv() # end
+end
+
+func pblock(d)
+    while pk()[0] != TT_EOF and pk()[1] != "end" and pk()[1] != "elif" and pk()[1] != "else"
+        pstmt(d)
+        if pk()[0] == TT_NEWLINE
+            adv()
+        end
+    end
+end
+
+func passign(d)
+    if pk()[0] == TT_ID and tpos + 1 < len(toks)
+        nt = toks[tpos + 1]
+        if nt[0] == TT_EQ
+            nm = adv()[1]
+            adv() # =
+            e = pexpr()
+            emit(ind(d) + "double " + nm + " = " + e + ";")
+            return
+        elif nt[0] == TT_PLUSEQ
+            nm = adv()[1]
+            adv() # +=
+            e = pexpr()
+            emit(ind(d) + nm + " += " + e + ";")
+            return
+        elif nt[0] == TT_LBRACK
+            nm = adv()[1]
+            adv() # [
+            idx = pexpr()
+            adv() # ]
+            adv() # =
+            e = pexpr()
+            emit(ind(d) + "jts_list_set(" + nm + ", (int)" + idx + ", " + e + ");")
+            return
+        end
+    end
+    e = pexpr()
+    emit(ind(d) + e + ";")
+end
+
+# ---- C codegen ----
+func codegen()
+    emit("/* JTS GO Bootstrapped C */")
+    emit("#include <stdio.h>")
+    emit("#include <stdlib.h>")
+    emit("#include <string.h>")
+    emit("#include <math.h>")
+    emit("typedef struct{double*d;int l,c;}JtsList;")
+    emit("JtsList*jts_new_list(){JtsList*l=malloc(sizeof(JtsList));l->d=0;l->l=0;l->c=0;return l;}")
+    emit("void jts_append(JtsList*l,double v){if(l->l>=l->c){l->c=l->c?l->c*2:4;l->d=realloc(l->d,l->c*sizeof(double));}l->d[l->l++]=v;}")
+    emit("double jts_get(JtsList*l,int i){return l->d[i];}")
+    emit("void jts_set(JtsList*l,int i,double v){l->d[i]=v;}")
+    emit("int jts_len(JtsList*l){return l->l;}")
+    emit("void say_num(double v){printf(\"%g\\n\",v);}")
+    emit("void say_str(const char*s){printf(\"%s\\n\",s);}")
+    emit("double ask_num(const char*p){printf(\"%s\",p);char b[256];fgets(b,256,stdin);return atof(b);}")
+    emit("const char*ask_str(const char*p){printf(\"%s\",p);static char b[256];fgets(b,256,stdin);int n=(int)strlen(b);if(n>0&&b[n-1]=='\\n')b[n-1]=0;return b;}")
+    emit("const char*jts_str(double v){static char b[64];snprintf(b,64,\"%g\",v);return b;}")
+    emit("")
+    emit("int main(){")
+    while pk()[0] != TT_EOF
+        pstmt(1)
+        if pk()[0] == TT_NEWLINE
+            adv()
+        end
+    end
+    emit("return 0;}")
+end
+
+# ---- Main ----
+argl = args()
+if len(argl) < 3
+    say("Usage: jts transpile.jts <input.jts> <output.c>")
+    exit(0)
+end
+
+infile = argl[1]
+outfile = argl[2]
+say("Transpiling " + infile + " -> " + outfile)
+
+src = read_file(infile)
+scan(src)
+codegen()
+
+content = ""
+for line of out
+    content = content + line + "\n"
+end
+write_file(outfile, content)
+say("Generated " + str(len(out)) + " lines of C.")
