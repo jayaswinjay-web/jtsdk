@@ -202,7 +202,7 @@ func pand()
     while pk()[0] == TT_AND
         adv()
         r = pnot()
-        l = "(" + l + " && " + r + ")"
+        l = "jts_bool(" + l + ".as.boolean && " + r + ".as.boolean)"
     end
     return l
 end
@@ -211,7 +211,7 @@ func pnot()
     if pk()[0] == TT_NOT
         adv()
         v = pcomp()
-        return "(!" + v + ")"
+        return "jts_not(" + v + ")"
     end
     return pcomp()
 end
@@ -223,17 +223,17 @@ func pcomp()
         op = adv()[1]
         r = padd()
         if op == "=="
-            return "(" + l + " == " + r + ")"
+            return "jts_eq(" + l + ", " + r + ")"
         elif op == "!="
-            return "(" + l + " != " + r + ")"
+            return "jts_neq(" + l + ", " + r + ")"
         elif op == "<"
-            return "(" + l + " < " + r + ")"
+            return "jts_lt(" + l + ", " + r + ")"
         elif op == "<="
-            return "(" + l + " <= " + r + ")"
+            return "jts_lte(" + l + ", " + r + ")"
         elif op == ">"
-            return "(" + l + " > " + r + ")"
+            return "jts_gt(" + l + ", " + r + ")"
         else
-            return "(" + l + " >= " + r + ")"
+            return "jts_gte(" + l + ", " + r + ")"
         end
     end
     return l
@@ -244,7 +244,11 @@ func padd()
     while pk()[0] == TT_PLUS or pk()[0] == TT_MINUS
         op = adv()[1]
         r = pmul()
-        l = "(" + l + " " + op + " " + r + ")"
+        if op == "+"
+            l = "jts_add(" + l + ", " + r + ")"
+        else
+            l = "jts_sub(" + l + ", " + r + ")"
+        end
     end
     return l
 end
@@ -254,7 +258,13 @@ func pmul()
     while pk()[0] == TT_STAR or pk()[0] == TT_SLASH or pk()[0] == TT_PCT
         op = adv()[1]
         r = pun()
-        l = "(" + l + " " + op + " " + r + ")"
+        if op == "*"
+            l = "jts_mul(" + l + ", " + r + ")"
+        elif op == "/"
+            l = "jts_div(" + l + ", " + r + ")"
+        else
+            l = "jts_mod(" + l + ", " + r + ")"
+        end
     end
     return l
 end
@@ -263,7 +273,7 @@ func pun()
     if pk()[0] == TT_MINUS
         adv()
         v = ppri()
-        return "(-" + v + ")"
+        return "jts_neg(" + v + ")"
     end
     if pk()[0] == TT_NOT
         adv()
@@ -279,7 +289,7 @@ func ppri()
     tv = t[1]
     if tt == TT_NUM
         adv()
-        return tv
+        return "jts_num(" + tv + ")"
     end
     if tt == TT_STR
         adv()
@@ -300,7 +310,7 @@ func ppri()
             end
             i += 1
         end
-        return '"' + esc + '"'
+        return "jts_str_new(\"" + esc + "\")"
     end
     if tt == TT_LPAREN
         adv()
@@ -329,29 +339,17 @@ func ppri()
         if pk()[0] == TT_LPAREN
             adv() # (
             if nm == "say"
-                # say(): if arg is a string literal use say_str, else say_num
+                # say() uses jts_say (handles all types)
                 a = ""
                 if pk()[0] != TT_RPAREN
-                    if pk()[0] == TT_STR
-                        a = ppri()
-                        while pk()[0] == TT_COMMA
-                            adv()
-                            a = a + ", " + ppri()
-                        end
-                        adv() # )
-                        return "say_str(" + a + ")"
-                    else
-                        a = pexpr()
-                        while pk()[0] == TT_COMMA
-                            adv()
-                            a = a + ", " + pexpr()
-                        end
-                        adv() # )
-                        return "say_num(" + a + ")"
+                    a = pexpr()
+                    while pk()[0] == TT_COMMA
+                        adv()
+                        a = a + ", " + pexpr()
                     end
                 end
                 adv() # )
-                return "say_str(\"\")"
+                return "jts_say(" + a + ")"
             end
             if nm == "len"
                 a = pexpr()
@@ -363,17 +361,17 @@ func ppri()
                 adv() # ,
                 b = pexpr()
                 adv() # )
-                return "jts_append(" + a + ", " + b + "),0"
+                return "(jts_list_push(" + a + ".as.list, " + b + "), jts_nil())"
             end
             if nm == "str"
                 a = pexpr()
                 adv() # )
-                return "jts_str(" + a + ")"
+                return "jts_to_str(" + a + ")"
             end
             if nm == "ask"
                 a = pexpr()
                 adv() # )
-                return "ask_num(" + a + ")"
+                return "jts_ask(" + a + ")"
             end
             if nm == "type"
                 a = pexpr()
@@ -401,7 +399,7 @@ func ppri()
             adv() # [
             idx = pexpr()
             adv() # ]
-            return "jts_get(" + nm + ", (int)" + idx + ")"
+            return "jts_get(" + nm + ", (int)" + idx + ".as.num)"
         end
         return nm
     end
@@ -458,27 +456,27 @@ func pfunc(d)
     pars = ""
     if pk()[0] != TT_RPAREN
         p = adv()[1]
-        pars = "double " + p
+        pars = "JtsVal " + p
         while pk()[0] == TT_COMMA
             adv()
             p = adv()[1]
-            pars = pars + ", double " + p
+            pars = pars + ", JtsVal " + p
         end
     end
     adv() # )
     if pk()[0] == TT_NEWLINE
         adv()
     end
-    emit(ind(d) + "double " + nm + "(" + pars + ") {")
+    emit(ind(d) + "JtsVal " + nm + "(" + pars + ") {")
     pblock(d + 1)
-    emit(ind(d) + "}")
+    emit(ind(d) + "return jts_nil(); }")
     adv() # end
 end
 
 func pif(d)
     adv() # if
     c = pexpr()
-    emit(ind(d) + "if (" + c + ") {")
+    emit(ind(d) + "if (" + c + ".as.boolean) {")
     if pk()[0] == TT_NEWLINE
         adv()
     end
@@ -486,7 +484,7 @@ func pif(d)
     while pk()[1] == "elif"
         adv()
         ec = pexpr()
-        emit(ind(d) + "} else if (" + ec + ") {")
+        emit(ind(d) + "} else if (" + ec + ".as.boolean) {")
         if pk()[0] == TT_NEWLINE
             adv()
         end
@@ -507,7 +505,7 @@ end
 func pwhile(d)
     adv() # while
     c = pexpr()
-    emit(ind(d) + "while (" + c + ") {")
+    emit(ind(d) + "while (" + c + ".as.boolean) {")
     if pk()[0] == TT_NEWLINE
         adv()
     end
@@ -561,13 +559,13 @@ func passign(d)
             nm = adv()[1]
             adv() # =
             e = pexpr()
-            emit(ind(d) + "double " + nm + " = " + e + ";")
+            emit(ind(d) + "JtsVal " + nm + " = " + e + ";")
             return
         elif nt[0] == TT_PLUSEQ
             nm = adv()[1]
             adv() # +=
             e = pexpr()
-            emit(ind(d) + nm + " += " + e + ";")
+            emit(ind(d) + nm + " = jts_add(" + nm + ", " + e + ");")
             return
         elif nt[0] == TT_LBRACK
             nm = adv()[1]
@@ -576,7 +574,7 @@ func passign(d)
             adv() # ]
             adv() # =
             e = pexpr()
-            emit(ind(d) + "jts_list_set(" + nm + ", (int)" + idx + ", " + e + ");")
+            emit(ind(d) + "jts_list_set(" + nm + ", (int)" + idx + ".as.num, " + e + ");")
             return
         end
     end
@@ -586,24 +584,14 @@ end
 
 # ---- C codegen ----
 func codegen()
-    emit("/* JTS GO Bootstrapped C */")
+    emit("/* JTS GO Bootstrapped C — generated by transpile.jts */")
+    emit("#include \"jts_runtime.h\"")
     emit("#include <stdio.h>")
     emit("#include <stdlib.h>")
     emit("#include <string.h>")
     emit("#include <math.h>")
-    emit("typedef struct{double*d;int l,c;}JtsList;")
-    emit("JtsList*jts_new_list(){JtsList*l=malloc(sizeof(JtsList));l->d=0;l->l=0;l->c=0;return l;}")
-    emit("void jts_append(JtsList*l,double v){if(l->l>=l->c){l->c=l->c?l->c*2:4;l->d=realloc(l->d,l->c*sizeof(double));}l->d[l->l++]=v;}")
-    emit("double jts_get(JtsList*l,int i){return l->d[i];}")
-    emit("void jts_set(JtsList*l,int i,double v){l->d[i]=v;}")
-    emit("int jts_len(JtsList*l){return l->l;}")
-    emit("void say_num(double v){printf(\"%g\\n\",v);}")
-    emit("void say_str(const char*s){printf(\"%s\\n\",s);}")
-    emit("double ask_num(const char*p){printf(\"%s\",p);char b[256];fgets(b,256,stdin);return atof(b);}")
-    emit("const char*ask_str(const char*p){printf(\"%s\",p);static char b[256];fgets(b,256,stdin);int n=(int)strlen(b);if(n>0&&b[n-1]=='\\n')b[n-1]=0;return b;}")
-    emit("const char*jts_str(double v){static char b[64];snprintf(b,64,\"%g\",v);return b;}")
     emit("")
-    emit("int main(){")
+    emit("int main(void){")
     while pk()[0] != TT_EOF
         pstmt(1)
         if pk()[0] == TT_NEWLINE
