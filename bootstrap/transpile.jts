@@ -36,6 +36,9 @@ TT_AND = 24
 TT_OR = 25
 TT_NOT = 26
 TT_PCT = 27
+TT_LBRACE = 28
+TT_RBRACE = 29
+TT_COLON = 30
 
 toks = []
 tpos = 0
@@ -216,6 +219,15 @@ func scan(src)
         elif c == "."
             append(toks, [TT_DOT, "."])
             p += 1
+        elif c == "{"
+            append(toks, [TT_LBRACE, "{"])
+            p += 1
+        elif c == "}"
+            append(toks, [TT_RBRACE, "}"])
+            p += 1
+        elif c == ":"
+            append(toks, [TT_COLON, ":"])
+            p += 1
         else
             p += 1
         end
@@ -290,7 +302,7 @@ func postfix(base)
             adv()
             idx = pexpr()
             adv()
-            base = "jts_get(" + base + ", ((int)(" + idx + ").as.num))"
+            base = "jts_index(" + base + ", " + idx + ")"
         elif pk()[0] == TT_DOT
             adv()
             mname = adv()[1]
@@ -507,6 +519,9 @@ func ppri()
         adv()
         return postfix("(" + e + ")")
     end
+    if tt == TT_LBRACE
+        return pdict()
+    end
     if tt == TT_LBRACK
         adv()
         if pk()[0] == TT_RBRACK
@@ -579,7 +594,39 @@ func ppri()
             if nm == "args"
                 adv()
                 return "jts_args()"
-            end            if nm == "join"
+            end            if nm == "int"
+                a = pexpr()
+                adv()
+                return postfix("jts_to_int(" + a + ")")
+            end
+            if nm == "float"
+                a = pexpr()
+                adv()
+                return postfix("jts_to_num(" + a + ")")
+            end
+            if nm == "keys"
+                a = pexpr()
+                adv()
+                return postfix("jts_dict_keys(" + a + ")")
+            end
+            if nm == "values"
+                a = pexpr()
+                adv()
+                return postfix("jts_dict_values(" + a + ")")
+            end
+            if nm == "has_key"
+                a = pexpr()
+                adv()
+                b = pexpr()
+                adv()
+                return postfix("jts_bool(jts_dict_has(" + a + ", " + b + "))")
+            end
+            if nm == "clear"
+                a = pexpr()
+                adv()
+                return "jts_clear(" + a + ")"
+            end
+            if nm == "join"
                 a1 = pexpr()
                 adv()
                 a2 = pexpr()
@@ -631,6 +678,36 @@ func ppri()
     return ""
 end
 
+# Dict literal {"k": v, ...}. In expression position '{' always starts a
+# dict; statement-level blocks are reached through pstmt, not ppri.
+func pdict()
+    adv()
+    if pk()[0] == TT_RBRACE
+        adv()
+        return postfix("jts_dict_new()")
+    end
+    pairs = []
+    while true
+        dk = pexpr()
+        dv = "jts_nil()"
+        if pk()[0] == TT_COLON
+            adv()
+            dv = pexpr()
+        end
+        append(pairs, dk)
+        append(pairs, dv)
+        if pk()[0] != TT_COMMA
+            break
+        end
+        adv()
+        if pk()[0] == TT_RBRACE
+            break
+        end
+    end
+    adv()
+    return postfix("jts_make_dict(" + str(int(len(pairs) / 2)) + join_args(pairs) + ")")
+end
+
 # ---- Statement parser ----
 func pstmt(d)
     t = pk()
@@ -671,15 +748,15 @@ func pstmt(d)
     if tv == "del"
         adv()
         dv = adv()[1]
-        # del NAME[INDEX] — the index is inside the brackets, so parse it
-        # directly rather than as a postfix expression on NAME.
-        di = ""
+        # del NAME[INDEX] - the index lives inside the brackets, so parse it
+        # there rather than as a postfix expression on NAME.
+        di = "0"
         if pk()[0] == TT_LBRACK
             adv()
             di = pexpr()
             adv()
         end
-        emit(ind(d) + "jts_del(" + dv + ", ((int)(" + di + ").as.num));")
+        emit(ind(d) + "jts_index_del(" + dv + ", " + di + ");")
         return
     end
     passign(d)
@@ -866,7 +943,7 @@ func passign(d)
             adv()
             adv()
             e = pexpr()
-            emit(ind(d) + "jts_list_set(" + nm + ", ((int)(" + idx + ").as.num), " + e + ");")
+            emit(ind(d) + "jts_index_set(" + nm + ", " + idx + ", " + e + ");")
             return
         end
     end

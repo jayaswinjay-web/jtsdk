@@ -19,6 +19,129 @@ static char* jts_str_dup(const char* s) {
     return d;
 }
 
+/* --- Dicts --- */
+/* A key is stored as text. Strings use themselves; numbers use their %g form.
+   Keeping every key textual means one comparison path and no hashing. */
+
+static const char* jts_key_text(JtsVal k) {
+    if (k.type == VAL_STR) return k.as.str ? k.as.str : "";
+    if (k.type == VAL_NUM) {
+        static char bufs[4][40];
+        static int next = 0;
+        char* b = bufs[next];
+        next = (next + 1) & 3;
+        snprintf(b, 40, "%g", k.as.num);
+        return b;
+    }
+    if (k.type == VAL_BOOL) return k.as.boolean ? "true" : "false";
+    return "";
+}
+
+static int jts_dict_find(JtsDict* d, const char* key) {
+    for (int i = 0; i < d->len; i++) {
+        if (strcmp(d->keys[i], key) == 0) return i;
+    }
+    return -1;
+}
+
+JtsVal jts_dict_new(void) {
+    JtsVal v;
+    v.type = VAL_DICT;
+    v.as.dict = (JtsDict*)malloc(sizeof(JtsDict));
+    v.as.dict->keys = NULL;
+    v.as.dict->vals = NULL;
+    v.as.dict->len = 0;
+    v.as.dict->cap = 0;
+    return v;
+}
+
+static void jts_dict_grow(JtsDict* d) {
+    if (d->len < d->cap) return;
+    d->cap = d->cap ? d->cap * 2 : 8;
+    d->keys = (char**)realloc(d->keys, (size_t)d->cap * sizeof(char*));
+    d->vals = (JtsVal*)realloc(d->vals, (size_t)d->cap * sizeof(JtsVal));
+}
+
+void jts_dict_set(JtsVal v, JtsVal key, JtsVal val) {
+    if (v.type != VAL_DICT || !v.as.dict) return;
+    JtsDict* d = v.as.dict;
+    const char* k = jts_key_text(key);
+    int at = jts_dict_find(d, k);
+    if (at >= 0) { d->vals[at] = val; return; }
+    jts_dict_grow(d);
+    d->keys[d->len] = jts_str_dup(k);
+    d->vals[d->len] = val;
+    d->len++;
+}
+
+JtsVal jts_dict_get(JtsVal v, JtsVal key) {
+    if (v.type != VAL_DICT || !v.as.dict) return jts_nil();
+    int at = jts_dict_find(v.as.dict, jts_key_text(key));
+    return at >= 0 ? v.as.dict->vals[at] : jts_nil();
+}
+
+JtsVal jts_dict_del(JtsVal v, JtsVal key) {
+    if (v.type != VAL_DICT || !v.as.dict) return jts_nil();
+    JtsDict* d = v.as.dict;
+    int at = jts_dict_find(d, jts_key_text(key));
+    if (at < 0) return jts_nil();
+    JtsVal gone = d->vals[at];
+    free(d->keys[at]);
+    for (int i = at; i < d->len - 1; i++) {
+        d->keys[i] = d->keys[i + 1];
+        d->vals[i] = d->vals[i + 1];
+    }
+    d->len--;
+    return gone;
+}
+
+int jts_dict_len(JtsVal v) {
+    return (v.type == VAL_DICT && v.as.dict) ? v.as.dict->len : 0;
+}
+
+int jts_dict_has(JtsVal v, JtsVal key) {
+    if (v.type != VAL_DICT || !v.as.dict) return 0;
+    return jts_dict_find(v.as.dict, jts_key_text(key)) >= 0;
+}
+
+JtsVal jts_dict_keys(JtsVal v) {
+    JtsVal out = jts_list_new();
+    if (v.type != VAL_DICT || !v.as.dict) return out;
+    for (int i = 0; i < v.as.dict->len; i++)
+        jts_list_push(out.as.list, jts_str_new(v.as.dict->keys[i]));
+    return out;
+}
+
+JtsVal jts_dict_values(JtsVal v) {
+    JtsVal out = jts_list_new();
+    if (v.type != VAL_DICT || !v.as.dict) return out;
+    for (int i = 0; i < v.as.dict->len; i++)
+        jts_list_push(out.as.list, v.as.dict->vals[i]);
+    return out;
+}
+
+/* Dict literal: jts_make_dict(pairs, k0, v0, k1, v1, ...). */
+JtsVal jts_make_dict(int pairs, ...) {
+    JtsVal v = jts_dict_new();
+    if (pairs > 8) pairs = 8;
+    va_list ap;
+    va_start(ap, pairs);
+    for (int i = 0; i < pairs; i++) {
+        JtsVal k = va_arg(ap, JtsVal);
+        JtsVal val = va_arg(ap, JtsVal);
+        jts_dict_set(v, k, val);
+    }
+    va_end(ap);
+    return v;
+}
+
+/* Empty a list or dict in place, keeping the caller's binding valid. */
+JtsVal jts_clear(JtsVal v) {
+    if (v.type == VAL_LIST && v.as.list) { v.as.list->len = 0; return v; }
+    if (v.type == VAL_DICT && v.as.dict) { v.as.dict->len = 0; return v; }
+    return v;
+}
+
 const char* jts_cstr(JtsVal v) {
     if (v.type == VAL_STR) return v.as.str ? v.as.str : "";
     if (v.type == VAL_NIL) return "nil";
@@ -87,6 +210,7 @@ JtsVal jts_list_new2(JtsVal a, JtsVal b) {
 int jts_list_len(JtsVal v) {
     if (v.type == VAL_LIST && v.as.list) return v.as.list->len;
     if (v.type == VAL_STR && v.as.str) return (int)strlen(v.as.str);
+    if (v.type == VAL_DICT && v.as.dict) return v.as.dict->len;
     return 0;
 }
 
@@ -111,6 +235,27 @@ void jts_list_set(JtsVal v, int i, JtsVal val) {
         if (i >= v.as.list->len) v.as.list->len = i + 1;
         v.as.list->items[i] = val;
     }
+}
+
+/* Generic indexing. Lists take an integer position, dicts take a key, and
+   strings take a position. The transpiler emits one call shape for all of
+   them, so a[i] and d["k"] do not have to be distinguished while parsing. */
+JtsVal jts_index(JtsVal c, JtsVal key) {
+    if (c.type == VAL_DICT) return jts_dict_get(c, key);
+    if (key.type != VAL_NUM) return jts_nil();
+    return jts_get(c, (int)key.as.num);
+}
+
+void jts_index_set(JtsVal c, JtsVal key, JtsVal val) {
+    if (c.type == VAL_DICT) { jts_dict_set(c, key, val); return; }
+    if (key.type != VAL_NUM) return;
+    jts_list_set(c, (int)key.as.num, val);
+}
+
+JtsVal jts_index_del(JtsVal c, JtsVal key) {
+    if (c.type == VAL_DICT) return jts_dict_del(c, key);
+    if (key.type != VAL_NUM) return jts_nil();
+    return jts_del(c, (int)key.as.num);
 }
 
 /* Remove element i, shifting the rest down. Returns the removed value. */
@@ -141,6 +286,7 @@ static void jts_render(JtsVal v, char* buf, size_t cap) {
 }
 
 /* --- Arithmetic --- */
+JtsVal jts_del(JtsVal v, int i);
 JtsVal jts_add(JtsVal a, JtsVal b) {
     if (a.type == VAL_STR || b.type == VAL_STR) {
         /* Lengths are taken from the operands directly: generated source lines
@@ -194,6 +340,24 @@ JtsVal jts_eq(JtsVal a, JtsVal b) {
         case VAL_NUM:   return jts_bool(a.as.num == b.as.num);
         case VAL_BOOL:  return jts_bool(a.as.boolean == b.as.boolean);
         case VAL_STR:   return jts_bool(strcmp(a.as.str, b.as.str) == 0);
+        case VAL_LIST: {
+            if (jts_list_len(a) != jts_list_len(b)) return jts_bool(false);
+            for (int i = 0; i < jts_list_len(a); i++) {
+                if (!jts_eq(jts_list_get(a, i), jts_list_get(b, i)).as.boolean)
+                    return jts_bool(false);
+            }
+            return jts_bool(true);
+        }
+        case VAL_DICT: {
+            if (jts_dict_len(a) != jts_dict_len(b)) return jts_bool(false);
+            for (int i = 0; i < jts_dict_len(a); i++) {
+                JtsVal k = jts_str_new(a.as.dict->keys[i]);
+                if (!jts_dict_has(b, k)) return jts_bool(false);
+                if (!jts_eq(a.as.dict->vals[i], jts_dict_get(b, k)).as.boolean)
+                    return jts_bool(false);
+            }
+            return jts_bool(true);
+        }
         default:        return jts_bool(false);
     }
 }
@@ -227,15 +391,39 @@ JtsVal jts_not(JtsVal a) {
 }
 
 /* --- I/O --- */
-void jts_say(JtsVal v) {
+/* Print a value without a trailing newline, so containers can nest. */
+void jts_show(JtsVal v) {
     switch (v.type) {
-        case VAL_NIL:   printf("nil\n"); break;
-        case VAL_NUM:   printf("%g\n", v.as.num); break;
-        case VAL_BOOL:  printf("%s\n", v.as.boolean ? "true" : "false"); break;
-        case VAL_STR:   printf("%s\n", v.as.str ? v.as.str : ""); break;
-        case VAL_LIST:  printf("<list len=%d>\n", jts_list_len(v)); break;
-        default:        printf("<object>\n"); break;
+        case VAL_NIL:   printf("nil"); break;
+        case VAL_NUM:   printf("%g", v.as.num); break;
+        case VAL_BOOL:  printf("%s", v.as.boolean ? "true" : "false"); break;
+        case VAL_STR:   printf("%s", v.as.str ? v.as.str : ""); break;
+        case VAL_LIST:  {
+            printf("[");
+            for (int i = 0; i < jts_list_len(v); i++) {
+                if (i) printf(", ");
+                jts_show(jts_list_get(v, i));
+            }
+            printf("]");
+            break;
+        }
+        case VAL_DICT: {
+            printf("{");
+            for (int i = 0; i < jts_dict_len(v); i++) {
+                if (i) printf(", ");
+                printf("%s: ", v.as.dict->keys[i]);
+                jts_show(v.as.dict->vals[i]);
+            }
+            printf("}");
+            break;
+        }
+        default:        printf("<object>"); break;
     }
+}
+
+void jts_say(JtsVal v) {
+    jts_show(v);
+    printf("\n");
 }
 
 JtsVal jts_ask(JtsVal prompt) {
@@ -261,11 +449,17 @@ JtsVal jts_type(JtsVal v) {
         case VAL_BOOL:  return jts_str_new("boolean");
         case VAL_STR:   return jts_str_new("string");
         case VAL_LIST:  return jts_str_new("list");
+        case VAL_DICT:  return jts_str_new("dict");
         default:        return jts_str_new("unknown");
     }
 }
 
 JtsVal jts_to_str(JtsVal v) { return jts_str_new(jts_cstr(v)); }
+
+JtsVal jts_to_int(JtsVal v) {
+    double d = jts_to_num(v).as.num;
+    return jts_num((double)(long long)d);
+}
 
 JtsVal jts_to_num(JtsVal v) {
     if (v.type == VAL_NUM) return v;

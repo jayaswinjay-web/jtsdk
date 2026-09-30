@@ -21,12 +21,14 @@ typedef enum {
     VAL_STR,
     VAL_LIST,
     VAL_FUNC,
+    VAL_DICT,
 } JtsType;
 
 typedef struct JtsVal JtsVal;
 
 /* Forward declarations */
 typedef struct JtsList JtsList;
+typedef struct JtsDict JtsDict;
 
 struct JtsVal {
     JtsType type;
@@ -35,12 +37,23 @@ struct JtsVal {
         bool boolean;
         char* str;
         JtsList* list;
+        JtsDict* dict;
         void* func;
     } as;
 };
 
 struct JtsList {
     JtsVal* items;
+    int len;
+    int cap;
+};
+
+/* A dict is an insertion-ordered key/value store. Keys are compared as
+   strings when a JTS GO program indexes with a string; numeric keys use
+   their canonical text form so d[1] and d["1"] stay distinct. */
+struct JtsDict {
+    char** keys;
+    JtsVal* vals;
     int len;
     int cap;
 };
@@ -64,6 +77,23 @@ JtsVal jts_list_get(JtsVal v, int i);
 JtsVal jts_get(JtsVal v, int i);
 void jts_list_set(JtsVal v, int i, JtsVal val);
 JtsVal jts_del(JtsVal v, int i);
+
+/* Dict operations */
+JtsVal jts_dict_new(void);
+JtsVal jts_make_dict(int n, ...);   /* n key/value pairs, variadic */
+JtsVal jts_dict_get(JtsVal d, JtsVal key);
+void  jts_dict_set(JtsVal d, JtsVal key, JtsVal val);
+JtsVal jts_dict_del(JtsVal d, JtsVal key);
+int   jts_dict_len(JtsVal d);
+JtsVal jts_dict_keys(JtsVal d);
+JtsVal jts_dict_values(JtsVal d);
+int   jts_dict_has(JtsVal d, JtsVal key);
+
+/* Generic container access: jts_get works for lists (integer index) and
+   dicts (key), so transpiled indexing does not need to know the type. */
+JtsVal jts_index(JtsVal container, JtsVal key);
+void  jts_index_set(JtsVal container, JtsVal key, JtsVal val);
+JtsVal jts_index_del(JtsVal container, JtsVal key);
 JtsVal jts_clear(JtsVal v);
 JtsVal jts_get2(JtsVal container, JtsVal key);
 void  jts_set2(JtsVal container, JtsVal key, JtsVal val);
@@ -91,7 +121,8 @@ JtsVal jts_gte(JtsVal a, JtsVal b);
 JtsVal jts_not(JtsVal a);
 
 /* I/O */
-void jts_say(JtsVal v);
+void  jts_show(JtsVal v);
+void  jts_say(JtsVal v);
 JtsVal jts_ask(JtsVal prompt);
 
 /* Builtins */
@@ -99,6 +130,7 @@ JtsVal jts_len(JtsVal v);
 JtsVal jts_type(JtsVal v);
 JtsVal jts_to_str(JtsVal v);
 JtsVal jts_to_num(JtsVal v);
+JtsVal jts_to_int(JtsVal v);
 
 /* Command-line arguments (argv[0] is the program, like JTS GO's args()) */
 void   jts_set_args(int argc, char** argv);

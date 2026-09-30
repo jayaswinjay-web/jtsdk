@@ -48,6 +48,7 @@ void init_vm(void) {
     init_table(&vm.scrolls_loaded);
     vm.objects = NULL;
     vm.open_upvalues = NULL;
+    vm.callback_boundary = -1;
     register_native_functions();
 
     vm.debug_enabled = false;
@@ -84,6 +85,8 @@ void init_vm(void) {
         "now", "sleep", "strftime",
         "env", "args", "exit", "cwd",
         "next",
+        "win", "btn", "lbl", "txt", "on", "show", "set_text", "get_text",
+        "http_body",
         NULL
     };
     for (int i = 0; native_names[i] != NULL; i++) {
@@ -1218,8 +1221,17 @@ static InterpretResult run(void) {
             Value value = pop();
             Value index = pop();
             Value obj = pop();
+            if (IS_DICT(obj)) {
+                if (!IS_STRING(index)) {
+                    runtime_error("Dict key must be a string.");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                dict_set(AS_DICT(obj), AS_STRING(index), value);
+                push(value);
+                break;
+            }
             if (!IS_OBJ(obj) || !IS_LIST(obj)) {
-                runtime_error("Can only index lists.");
+                runtime_error("Can only index lists and dicts.");
                 return INTERPRET_RUNTIME_ERROR;
             }
             if (!IS_NUMBER(index)) {
@@ -1758,6 +1770,12 @@ static InterpretResult run(void) {
             }
             
             vm.frame_count--;
+            if (vm.frame_count == vm.callback_boundary) {
+                vm.callback_boundary = -1;
+                vm.callback_result = result;
+                pop();
+                return INTERPRET_OK;
+            }
             if (vm.frame_count == 0) {
                 pop();
                 return INTERPRET_OK;
@@ -1846,6 +1864,48 @@ InterpretResult vm_exec(void) {
 
 bool vm_call(Value func, int arg_count) {
     return call(func, arg_count);
+}
+
+bool vm_invoke_callback(Value func, int arg_count) {
+    Value* saved_top = vm.stack_top;
+    int saved_frame_count = vm.frame_count;
+    vm.callback_boundary = saved_frame_count;
+
+    push(func);
+    if (!call(func, arg_count)) {
+        vm.stack_top = saved_top;
+        vm.frame_count = saved_frame_count;
+        vm.callback_boundary = -1;
+        return false;
+    }
+
+    InterpretResult result = run();
+    vm.stack_top = saved_top;
+    vm.frame_count = saved_frame_count;
+    vm.callback_boundary = -1;
+    return result == INTERPRET_OK;
+}
+
+bool vm_invoke_http(Value func, int arg_count, Value* out_result) {
+    Value* saved_top = vm.stack_top;
+    int saved_frame_count = vm.frame_count;
+    vm.callback_boundary = saved_frame_count;
+    vm.callback_result = VOID_VAL;
+
+    push(func);
+    if (!call(func, arg_count)) {
+        vm.stack_top = saved_top;
+        vm.frame_count = saved_frame_count;
+        vm.callback_boundary = -1;
+        return false;
+    }
+
+    InterpretResult result = run();
+    *out_result = vm.callback_result;
+    vm.stack_top = saved_top;
+    vm.frame_count = saved_frame_count;
+    vm.callback_boundary = -1;
+    return result == INTERPRET_OK;
 }
 
 InterpretResult vm_resume_generator(ObjGenerator* generator) {
