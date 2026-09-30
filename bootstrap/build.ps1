@@ -64,14 +64,36 @@ $a = Get-Content (Join-Path $work "stage2.c") -Raw
 $b = Get-Content (Join-Path $work "stage3.c") -Raw
 
 Write-Host ""
-if ($a -eq $b) {
-    Write-Host "BOOTSTRAP COMPLETE - stage2.c == stage3.c (fixed point reached)" -ForegroundColor Green
-    Write-Host ""
-    Write-Host "The transpiler is written in JTS GO and compiles itself."
-    Write-Host "The native compiler needs no C VM:" -ForegroundColor Cyan
-    Write-Host "  bootstrap\build\jts_transpile.exe input.jts output.c"
-    Write-Host "  gcc -I bootstrap -o app output.c bootstrap\jts_runtime.c -lm"
-} else {
+if ($a -ne $b) {
     Write-Host "NOT YET A FIXED POINT - stage2.c differs from stage3.c" -ForegroundColor Yellow
     exit 1
 }
+
+# ---- coverage report ---------------------------------------------------------
+# The transpiler implements a subset of the language. Report what it still
+# cannot compile so the gap stays visible instead of quietly rotting.
+Write-Host ""
+Write-Host "Language coverage (tutorials + examples):" -ForegroundColor Cyan
+$files = @(Get-ChildItem (Join-Path $root "tutorials\*.jts")) + @(Get-ChildItem (Join-Path $root "examples\*.jts"))
+$built = 0
+$gaps = @{}
+foreach ($f in $files) {
+    $o = Join-Path $work ("cov_" + $f.BaseName + ".c")
+    $err = & (Join-Path $work "jts_transpile.exe") $f.FullName $o 2>&1 | Select-Object -First 1
+    if (-not $err) { $built++ }
+    else {
+        $gaps[$f.BaseName] = "$err"
+    }
+}
+Write-Host ("  compiles: {0}/{1}" -f $built, $files.Count)
+foreach ($k in ($gaps.Keys | Sort-Object)) {
+    Write-Host ("  gap: {0,-22} {1}" -f $k, $gaps[$k]) -ForegroundColor DarkYellow
+}
+
+Write-Host ""
+Write-Host "BOOTSTRAP COMPLETE - stage2.c == stage3.c (fixed point reached)" -ForegroundColor Green
+Write-Host ""
+Write-Host "The transpiler is written in JTS GO and compiles itself."
+Write-Host "The native compiler needs no C VM:" -ForegroundColor Cyan
+Write-Host "  bootstrap\build\jts_transpile.exe input.jts output.c"
+Write-Host "  gcc -I bootstrap -o app output.c bootstrap\jts_runtime.c -lm"

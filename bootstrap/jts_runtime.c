@@ -51,6 +51,20 @@ JtsVal jts_list_new(void) {
 
 JtsVal jts_new_list(void) { return jts_list_new(); }
 
+/* Build a list literal. The element count is capped so a long literal cannot
+   overflow the fixed argument buffer; extra elements are dropped. */
+JtsVal jts_make_list(int n, ...) {
+    JtsVal v = jts_list_new();
+    if (n > 8) n = 8;
+    va_list ap;
+    va_start(ap, n);
+    for (int i = 0; i < n; i++) {
+        jts_list_push(v.as.list, va_arg(ap, JtsVal));
+    }
+    va_end(ap);
+    return v;
+}
+
 static void ensure_cap(JtsList* l, int need) {
     if (l->cap < need) {
         l->cap = l->cap ? l->cap * 2 : 4;
@@ -295,6 +309,158 @@ JtsVal jts_find(JtsVal s, JtsVal needle) {
     char* pos = strstr(s.as.str, needle.as.str);
     if (pos == NULL) return jts_num(-1);
     return jts_num((double)(pos - s.as.str));
+}
+
+/* Build a string value from a raw buffer, copying it. */
+static JtsVal jts_str_take(const char* p, size_t n) {
+    char* buf = (char*)malloc(n + 1);
+    memcpy(buf, p, n);
+    buf[n] = '\0';
+    JtsVal v = jts_str_new(buf);
+    free(buf);
+    return v;
+}
+
+static int jts_is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+JtsVal jts_trim(JtsVal s) {
+    if (s.type != VAL_STR || !s.as.str) return jts_str_new("");
+    const char* p = s.as.str;
+    size_t n = strlen(p);
+    size_t a = 0;
+    while (a < n && jts_is_space(p[a])) a++;
+    while (n > a && jts_is_space(p[n - 1])) n--;
+    return jts_str_take(p + a, n - a);
+}
+
+JtsVal jts_upper(JtsVal s) {
+    if (s.type != VAL_STR || !s.as.str) return jts_str_new("");
+    size_t n = strlen(s.as.str);
+    char* buf = (char*)malloc(n + 1);
+    for (size_t i = 0; i < n; i++) {
+        char c = s.as.str[i];
+        buf[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+    }
+    buf[n] = '\0';
+    JtsVal v = jts_str_new(buf);
+    free(buf);
+    return v;
+}
+
+JtsVal jts_lower(JtsVal s) {
+    if (s.type != VAL_STR || !s.as.str) return jts_str_new("");
+    size_t n = strlen(s.as.str);
+    char* buf = (char*)malloc(n + 1);
+    for (size_t i = 0; i < n; i++) {
+        char c = s.as.str[i];
+        buf[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    buf[n] = '\0';
+    JtsVal v = jts_str_new(buf);
+    free(buf);
+    return v;
+}
+
+JtsVal jts_contains(JtsVal s, JtsVal needle) {
+    if (s.type != VAL_STR || needle.type != VAL_STR) return jts_bool(false);
+    return jts_bool(strstr(s.as.str, needle.as.str) != NULL);
+}
+
+JtsVal jts_starts_with(JtsVal s, JtsVal prefix) {
+    if (s.type != VAL_STR || prefix.type != VAL_STR) return jts_bool(false);
+    size_t n = strlen(prefix.as.str);
+    if (n > strlen(s.as.str)) return jts_bool(false);
+    return jts_bool(strncmp(s.as.str, prefix.as.str, n) == 0);
+}
+
+JtsVal jts_ends_with(JtsVal s, JtsVal suffix) {
+    if (s.type != VAL_STR || suffix.type != VAL_STR) return jts_bool(false);
+    size_t ls = strlen(s.as.str), lx = strlen(suffix.as.str);
+    if (lx > ls) return jts_bool(false);
+    return jts_bool(strcmp(s.as.str + ls - lx, suffix.as.str) == 0);
+}
+
+JtsVal jts_replace(JtsVal s, JtsVal from, JtsVal to) {
+    if (s.type != VAL_STR || from.type != VAL_STR || to.type != VAL_STR)
+        return jts_str_new("");
+    const char* src = s.as.str;
+    const char* f   = from.as.str;
+    const char* rep = to.as.str;
+    size_t lf = strlen(f), lr = strlen(rep);
+    if (lf == 0) return jts_str_take(src, strlen(src));
+    /* Two passes: measure, then fill. */
+    size_t count = 0;
+    for (const char* p = src; (p = strstr(p, f)) != NULL; p += lf) count++;
+    size_t total = strlen(src) + count * (lr > lf ? lr - lf : 0) - count * lf;
+    char* buf = (char*)malloc(total + 1);
+    char* w = buf;
+    const char* p = src;
+    while (1) {
+        const char* hit = strstr(p, f);
+        if (!hit) { size_t rest = strlen(p); memcpy(w, p, rest); w += rest; break; }
+        size_t pre = (size_t)(hit - p);
+        memcpy(w, p, pre); w += pre;
+        memcpy(w, rep, lr); w += lr;
+        p = hit + lf;
+    }
+    *w = '\0';
+    JtsVal v = jts_str_new(buf);
+    free(buf);
+    return v;
+}
+
+JtsVal jts_split(JtsVal s, JtsVal sep) {
+    JtsVal out = jts_list_new();
+    if (s.type != VAL_STR || sep.type != VAL_STR || !sep.as.str[0]) {
+        if (s.type == VAL_STR && s.as.str) jts_list_push(out.as.list, jts_str_new(s.as.str));
+        return out;
+    }
+    const char* p = s.as.str;
+    size_t ls = strlen(sep.as.str);
+    while (1) {
+        const char* hit = strstr(p, sep.as.str);
+        if (!hit) { jts_list_push(out.as.list, jts_str_new(p)); break; }
+        jts_list_push(out.as.list, jts_str_take(p, (size_t)(hit - p)));
+        p = hit + ls;
+    }
+    return out;
+}
+
+/* Matches JTS GO's join(separator, list) argument order. */
+JtsVal jts_join(JtsVal sep, JtsVal list) {
+    if (list.type != VAL_LIST || !list.as.list) return jts_str_new("");
+    const char* sp = (sep.type == VAL_STR && sep.as.str) ? sep.as.str : "";
+    size_t ls = strlen(sp);
+    size_t total = 0;
+    for (int i = 0; i < list.as.list->len; i++) {
+        total += strlen(jts_cstr(list.as.list->items[i]));
+        if (i + 1 < list.as.list->len) total += ls;
+    }
+    char* buf = (char*)malloc(total + 1);
+    char* w = buf;
+    for (int i = 0; i < list.as.list->len; i++) {
+        const char* piece = jts_cstr(list.as.list->items[i]);
+        size_t lp = strlen(piece);
+        memcpy(w, piece, lp); w += lp;
+        if (i + 1 < list.as.list->len && ls) { memcpy(w, sp, ls); w += ls; }
+    }
+    *w = '\0';
+    JtsVal v = jts_str_new(buf);
+    free(buf);
+    return v;
+}
+
+JtsVal jts_repeat(JtsVal s, int n) {
+    if (s.type != VAL_STR || !s.as.str || n <= 0) return jts_str_new("");
+    size_t l = strlen(s.as.str);
+    char* buf = (char*)malloc(l * (size_t)n + 1);
+    for (int k = 0; k < n; k++) memcpy(buf + (size_t)k * l, s.as.str, l);
+    buf[l * (size_t)n] = '\0';
+    JtsVal v = jts_str_new(buf);
+    free(buf);
+    return v;
 }
 
 JtsVal jts_read_file(JtsVal path) {

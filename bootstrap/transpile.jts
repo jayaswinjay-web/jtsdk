@@ -258,6 +258,31 @@ func cond(e)
     return e + ".as.boolean"
 end
 
+# Build the ", expr" suffix for a call taking the given element expressions.
+func join_args(items)
+    s = ""
+    for it of items
+        s = s + ", " + it
+    end
+    return s
+end
+
+# Consume an empty argument list: '(' ')'.
+func args_end()
+    if pk()[0] == TT_LPAREN
+        adv()
+    end
+    adv()
+end
+
+# Parse '(' expr ')' and return the expression.
+func one_arg()
+    adv()
+    a = pexpr()
+    adv()
+    return a
+end
+
 # Apply chained postfix operators (.method(), [i]) to a C expression.
 func postfix(base)
     while true
@@ -288,6 +313,42 @@ func postfix(base)
                 base = "jts_find(" + base + ", " + a1 + ")"
             elif mname == "len"
                 base = "jts_len(" + base + ")"
+            elif mname == "trim"
+                args_end()
+                base = "jts_trim(" + base + ")"
+            elif mname == "upper"
+                args_end()
+                base = "jts_upper(" + base + ")"
+            elif mname == "lower"
+                args_end()
+                base = "jts_lower(" + base + ")"
+            elif mname == "contains"
+                a1 = one_arg()
+                base = "jts_contains(" + base + ", " + a1 + ")"
+            elif mname == "starts_with"
+                a1 = one_arg()
+                base = "jts_starts_with(" + base + ", " + a1 + ")"
+            elif mname == "ends_with"
+                a1 = one_arg()
+                base = "jts_ends_with(" + base + ", " + a1 + ")"
+            elif mname == "replace"
+                adv()
+                a1 = pexpr()
+                adv()
+                a2 = pexpr()
+                adv()
+                base = "jts_replace(" + base + ", " + a1 + ", " + a2 + ")"
+            elif mname == "split"
+                a1 = one_arg()
+                base = "jts_split(" + base + ", " + a1 + ")"
+            elif mname == "join"
+                # With a string receiver, "sep".join(items) means the receiver
+                # is the separator, so the runtime's join(sep, list) order has
+                # to be swapped.
+                adv()
+                a1 = pexpr()
+                adv()
+                base = "jts_join(" + base + ", " + a1 + ")"
             else
                 if pk()[0] == TT_LPAREN
                     adv()
@@ -438,7 +499,7 @@ func ppri()
             end
             i += 1
         end
-        return "jts_str_new(" + DQ + esc + DQ + ")"
+        return postfix("jts_str_new(" + DQ + esc + DQ + ")")
     end
     if tt == TT_LPAREN
         adv()
@@ -452,27 +513,18 @@ func ppri()
             adv()
             return "jts_new_list()"
         end
-        n1 = pexpr()
-        if pk()[0] == TT_RBRACK
-            adv()
-            return "jts_list_new2(" + n1 + ", jts_nil())"
-        end
-        adv()
-        n2 = pexpr()
-        if pk()[0] == TT_RBRACK
-            adv()
-            return "jts_list_new2(" + n1 + ", " + n2 + ")"
-        end
-        acc = "jts_new_list()"
-        acc = "(jts_list_push(" + acc + ".as.list, " + n1 + "), " + acc + ")"
-        acc = "(jts_list_push(" + acc + ".as.list, " + n2 + "), " + acc + ")"
+        # Collect the element expressions, then emit one list built by pushing
+        # each element in order. Repeating the list expression per element (the
+        # obvious comma-operator trick) creates a *different* list each time, so
+        # the pushes land in throwaway lists.
+        items = []
+        append(items, pexpr())
         while pk()[0] == TT_COMMA
             adv()
-            nx = pexpr()
-            acc = "(jts_list_push(" + acc + ".as.list, " + nx + "), " + acc + ")"
+            append(items, pexpr())
         end
         adv()
-        return postfix(acc)
+        return postfix("jts_make_list(" + str(len(items)) + "" + join_args(items) + ")")
     end
     if tt == TT_ID
         adv()
@@ -527,6 +579,12 @@ func ppri()
             if nm == "args"
                 adv()
                 return "jts_args()"
+            end            if nm == "join"
+                a1 = pexpr()
+                adv()
+                a2 = pexpr()
+                adv()
+                return "jts_join(" + a1 + ", " + a2 + ")"
             end
             if nm == "read_file"
                 a = pexpr()
@@ -661,6 +719,7 @@ func pfunc(d)
     redir_begin()
     pblock(d + 1)
     body = redir_take()
+    hoisted = []
     for lv of flocals[mydepth]
         isparam = false
         for pn of plist
@@ -668,7 +727,14 @@ func pfunc(d)
                 isparam = true
             end
         end
-        if not isparam
+        dup = false
+        for hv of hoisted
+            if hv == lv
+                dup = true
+            end
+        end
+        if not isparam and not dup
+            append(hoisted, lv)
             emit(ind(d + 1) + "JtsVal " + lv + " = jts_nil();")
         end
     end
@@ -856,6 +922,8 @@ func codegen()
     # Pass 1: top-level statements that are not func definitions become
     # globals. JTS GO allows only declarations at top level, so we emit each
     # name as a bare global and run its initializer inside main().
+    mainbody = []
+    append(flocals, [])
     while pk()[0] != TT_EOF
         if pk()[0] == TT_NEWLINE
             adv()
@@ -876,12 +944,26 @@ func codegen()
             append(ginit, "    " + gname + " = jts_add(" + gname + ", " + gval + ");")
             append(declared, gname)
         else
-            # Anything else at top level: emit as-is into a bootstrap function.
+            # Any other top-level statement (a call, an if, a loop) belongs in
+            # main() too, not at file scope.
+            redir_begin()
             pstmt(0)
+            for mb of redir_take()
+                append(mainbody, mb)
+            end
         end
     end
-    # Pass 2: emit function definitions; top-level statements go into main().
-    mainbody = []
+    # Copy the top-level frame out before dropping it: holding a reference to
+    # the list that is about to be removed from flocals would lose anything
+    # pass 2 adds later.
+    mainlocals = []
+    for m1 of flocals[len(flocals) - 1]
+        append(mainlocals, m1)
+    end
+    while len(flocals) > 0
+        del flocals[len(flocals) - 1]
+    end
+    # Pass 2: emit function definitions; further top-level statements join main.
     append(flocals, [])
     while pk()[0] != TT_EOF
         if pk()[0] == TT_NEWLINE
@@ -901,7 +983,17 @@ func codegen()
             end
         end
     end
-    mainlocals = flocals[len(flocals) - 1]
+    for ml of flocals[len(flocals) - 1]
+        already = false
+        for gn of mainlocals
+            if gn == ml
+                already = true
+            end
+        end
+        if not already
+            append(mainlocals, ml)
+        end
+    end
     while len(flocals) > 0
         del flocals[len(flocals) - 1]
     end
@@ -912,7 +1004,16 @@ func codegen()
         emit(gi)
     end
     for ml of mainlocals
-        emit("    JtsVal " + ml + " = jts_nil();")
+        seen2 = false
+        for gn of declared
+            if gn == ml
+                seen2 = true
+            end
+        end
+        if not seen2
+            emit("    JtsVal " + ml + " = jts_nil();")
+            append(declared, ml)
+        end
     end
     for mb of mainbody
         emit("    " + mb)

@@ -12,6 +12,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdarg.h>
 
 typedef enum {
     VAL_NIL,
@@ -53,6 +54,8 @@ JtsVal jts_str_new(const char* s);
 JtsVal jts_list_new(void);
 JtsVal jts_list_new2(JtsVal a, JtsVal b);
 JtsVal jts_new_list(void);
+/* List literal: jts_make_list(n, e0, e1, ... e[n-1]). n is capped at 8. */
+JtsVal jts_make_list(int n, ...);
 
 /* List operations */
 void jts_list_push(JtsList* l, JtsVal v);
@@ -61,6 +64,14 @@ JtsVal jts_list_get(JtsVal v, int i);
 JtsVal jts_get(JtsVal v, int i);
 void jts_list_set(JtsVal v, int i, JtsVal val);
 JtsVal jts_del(JtsVal v, int i);
+JtsVal jts_clear(JtsVal v);
+JtsVal jts_get2(JtsVal container, JtsVal key);
+void  jts_set2(JtsVal container, JtsVal key, JtsVal val);
+JtsVal jts_keys(JtsVal v);
+JtsVal jts_values(JtsVal v);
+JtsVal jts_in(JtsVal needle, JtsVal haystack);
+JtsVal jts_pop(JtsVal v);
+JtsVal jts_make_list(int n, ...);
 
 /* Arithmetic */
 JtsVal jts_add(JtsVal a, JtsVal b);
@@ -98,6 +109,16 @@ JtsVal jts_substring(JtsVal s, int start, int end);
 int    jts_string_len(JtsVal s);
 const char* jts_cstr(JtsVal v);
 JtsVal jts_find(JtsVal s, JtsVal needle);
+JtsVal jts_trim(JtsVal s);
+JtsVal jts_upper(JtsVal s);
+JtsVal jts_lower(JtsVal s);
+JtsVal jts_contains(JtsVal s, JtsVal needle);
+JtsVal jts_starts_with(JtsVal s, JtsVal prefix);
+JtsVal jts_ends_with(JtsVal s, JtsVal suffix);
+JtsVal jts_replace(JtsVal s, JtsVal from, JtsVal to);
+JtsVal jts_split(JtsVal s, JtsVal sep);
+JtsVal jts_join(JtsVal list, JtsVal sep);
+JtsVal jts_repeat(JtsVal s, int n);
 
 /* File I/O */
 JtsVal jts_read_file(JtsVal path);
