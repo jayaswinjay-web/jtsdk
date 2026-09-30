@@ -104,8 +104,16 @@ int jts_dict_has(JtsVal v, JtsVal key) {
     return jts_dict_find(v.as.dict, jts_key_text(key)) >= 0;
 }
 
-JtsVal jts_dict_keys(JtsVal v) {
-    JtsVal out = jts_list_new();
+/* Merge other into d, in place. Returns d so it can be used in an expression. */
+JtsVal jts_dict_update(JtsVal d, JtsVal other) {
+    if (d.type != VAL_DICT || other.type != VAL_DICT) return d;
+    for (int i = 0; i < other.as.dict->len; i++) {
+        jts_dict_set(d, jts_str_new(other.as.dict->keys[i]), other.as.dict->vals[i]);
+    }
+    return d;
+}
+
+JtsVal jts_dict_keys(JtsVal v) {    JtsVal out = jts_list_new();
     if (v.type != VAL_DICT || !v.as.dict) return out;
     for (int i = 0; i < v.as.dict->len; i++)
         jts_list_push(out.as.list, jts_str_new(v.as.dict->keys[i]));
@@ -256,6 +264,13 @@ JtsVal jts_index_del(JtsVal c, JtsVal key) {
     if (c.type == VAL_DICT) return jts_dict_del(c, key);
     if (key.type != VAL_NUM) return jts_nil();
     return jts_del(c, (int)key.as.num);
+}
+
+/* What a for-loop walks over. Iterating a dict yields its keys, which is what
+   `for k of d` means; everything else iterates as itself. */
+JtsVal jts_iterable(JtsVal v) {
+    if (v.type == VAL_DICT) return jts_dict_keys(v);
+    return v;
 }
 
 /* Remove element i, shifting the rest down. Returns the removed value. */

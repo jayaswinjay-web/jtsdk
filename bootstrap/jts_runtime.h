@@ -88,12 +88,15 @@ int   jts_dict_len(JtsVal d);
 JtsVal jts_dict_keys(JtsVal d);
 JtsVal jts_dict_values(JtsVal d);
 int   jts_dict_has(JtsVal d, JtsVal key);
+JtsVal jts_dict_update(JtsVal d, JtsVal other);
 
 /* Generic container access: jts_get works for lists (integer index) and
    dicts (key), so transpiled indexing does not need to know the type. */
 JtsVal jts_index(JtsVal container, JtsVal key);
 void  jts_index_set(JtsVal container, JtsVal key, JtsVal val);
 JtsVal jts_index_del(JtsVal container, JtsVal key);
+/* Normalize an iterable for a for-loop: dicts yield their keys. */
+JtsVal jts_iterable(JtsVal v);
 JtsVal jts_clear(JtsVal v);
 JtsVal jts_get2(JtsVal container, JtsVal key);
 void  jts_set2(JtsVal container, JtsVal key, JtsVal val);

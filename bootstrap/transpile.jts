@@ -49,6 +49,7 @@ ginit = []
 flocals = []
 redir = []
 loopid = 0
+curfile = ""
 DQ = '"'
 SQ = "'"
 BS = "\\"
@@ -97,6 +98,33 @@ func ind(d)
         i += 1
     end
     return s
+end
+
+# Return the source line containing the token at index tpos, for diagnostics.
+func src_line_at(fname, pos)
+    # Count newlines before the token by replaying the scanner's positions is
+    # overkill; instead show the token and a little context, which is enough to
+    # locate the problem.
+    if pos >= len(toks)
+        pos = len(toks) - 1
+    end
+    if pos < 0
+        return "<empty input>"
+    end
+    t = toks[pos]
+    near = ""
+    if tpos > 6
+        for k of tpos - 6 to tpos
+            if k >= 0 and k < len(toks)
+                v = toks[k][1]
+                if len(v) == 0
+                    v = " "
+                end
+                near = near + v
+            end
+        end
+    end
+    return "near token " + str(pos) + " '" + t[1] + "' in: ..." + near + "|"
 end
 
 # ---- Scanner ----
@@ -323,6 +351,12 @@ func postfix(base)
                 a1 = pexpr()
                 adv()
                 base = "jts_find(" + base + ", " + a1 + ")"
+            elif mname == "update"
+                # dict.update(other) merges other into dict, in place.
+                adv()
+                a1 = pexpr()
+                adv()
+                base = "jts_dict_update(" + base + ", " + a1 + ")"
             elif mname == "len"
                 base = "jts_len(" + base + ")"
             elif mname == "trim"
@@ -666,14 +700,15 @@ func ppri()
         end
         return postfix(base)
     end
-    say("Parse error: unexpected token '" + tv + "' at tpos " + str(tpos))
-    if tpos >= 3 and tpos + 3 < len(toks)
-        for j of tpos - 3 to tpos + 3
-            if j >= 0 and j < len(toks)
-                say("  tok " + str(j) + " type=" + str(toks[j][0]) + " val='" + toks[j][1] + "'")
-            end
-        end
-    end
+    # A parse failure here almost always means a language feature the
+    # transpiler does not implement yet, so say so and show the source line
+    # rather than only dumping token types.
+    line = src_line_at(curfile, tpos)
+    say("transpile: cannot parse " + curfile)
+    say("  line: " + line)
+    say("  this build supports: numbers, strings, lists, dicts, if/while/for,")
+    say("  func/return, and the say/len/str/append/keys/values/clear builtins.")
+    say("  Not yet: classes, sets, modules (bring), and the GUI builtins.")
     exit(1)
     return ""
 end
@@ -888,8 +923,9 @@ func pfor(d)
     srcv = "_jts_s" + str(loopid)
     loopid += 1
     # Bind the iterable to a local first: the expression must be evaluated
-    # once, not on every use of the loop bound and element.
-    emit(ind(d) + "JtsVal " + srcv + " = " + first + ";")
+    # once, not on every use of the loop bound and element. Iterating a dict
+    # yields its keys, so jts_iter converts dicts to a key list first.
+    emit(ind(d) + "JtsVal " + srcv + " = jts_iterable(" + first + ");")
     emit(ind(d) + "for (int " + idxv + " = 0; " + idxv + " < ((int)jts_len(" + srcv + ").as.num); " + idxv + "++) { JtsVal " + vn + " = jts_get(" + srcv + ", " + idxv + ");")
     if pk()[0] == TT_NEWLINE
         adv()
@@ -1107,6 +1143,7 @@ end
 
 infile = argl[1]
 outfile = argl[2]
+curfile = infile
 
 src = read_file(infile)
 scan(src)
