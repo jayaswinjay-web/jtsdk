@@ -98,6 +98,17 @@ void jts_list_set(JtsVal v, int i, JtsVal val) {
     }
 }
 
+/* Remove element i, shifting the rest down. Returns the removed value. */
+JtsVal jts_del(JtsVal v, int i) {
+    if (v.type != VAL_LIST || !v.as.list) return jts_nil();
+    JtsList* l = v.as.list;
+    if (i < 0 || i >= l->len) return jts_nil();
+    JtsVal removed = l->items[i];
+    for (int k = i; k < l->len - 1; k++) l->items[k] = l->items[k + 1];
+    l->len--;
+    return removed;
+}
+
 /* --- Arithmetic --- */
 JtsVal jts_add(JtsVal a, JtsVal b) {
     if (a.type == VAL_STR || b.type == VAL_STR) {
@@ -206,6 +217,22 @@ JtsVal jts_to_num(JtsVal v) {
     return jts_num(0);
 }
 
+static int   jts_argc_saved = 0;
+static char** jts_argv_saved = NULL;
+
+void jts_set_args(int argc, char** argv) {
+    jts_argc_saved = argc;
+    jts_argv_saved = argv;
+}
+
+JtsVal jts_args(void) {
+    JtsVal v = jts_list_new();
+    for (int i = 0; i < jts_argc_saved; i++) {
+        jts_list_push(v.as.list, jts_str_new(jts_argv_saved[i]));
+    }
+    return v;
+}
+
 /* --- String methods --- */
 JtsVal jts_substring(JtsVal s, int start, int end) {
     if (s.type != VAL_STR || !s.as.str) return jts_str_new("");
@@ -219,4 +246,37 @@ JtsVal jts_substring(JtsVal s, int start, int end) {
     JtsVal r = jts_str_new(buf);
     free(buf);
     return r;
+}
+
+JtsVal jts_find(JtsVal s, JtsVal needle) {
+    if (s.type != VAL_STR || needle.type != VAL_STR) return jts_num(-1);
+    char* pos = strstr(s.as.str, needle.as.str);
+    if (pos == NULL) return jts_num(-1);
+    return jts_num((double)(pos - s.as.str));
+}
+
+JtsVal jts_read_file(JtsVal path) {
+    if (path.type != VAL_STR) return jts_str_new("");
+    FILE* f = fopen(path.as.str, "rb");
+    if (!f) return jts_str_new("");
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    rewind(f);
+    char* buf = (char*)malloc(size + 1);
+    size_t n = fread(buf, 1, size, f);
+    buf[n] = '\0';
+    fclose(f);
+    JtsVal r = jts_str_new(buf);
+    free(buf);
+    return r;
+}
+
+JtsVal jts_write_file(JtsVal path, JtsVal content) {
+    if (path.type != VAL_STR) return jts_bool(false);
+    const char* c = jts_cstr(content);
+    FILE* f = fopen(path.as.str, "wb");
+    if (!f) return jts_bool(false);
+    fputs(c, f);
+    fclose(f);
+    return jts_bool(true);
 }

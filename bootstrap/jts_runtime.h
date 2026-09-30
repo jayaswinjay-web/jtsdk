@@ -60,6 +60,7 @@ int  jts_list_len(JtsVal v);
 JtsVal jts_list_get(JtsVal v, int i);
 JtsVal jts_get(JtsVal v, int i);
 void jts_list_set(JtsVal v, int i, JtsVal val);
+JtsVal jts_del(JtsVal v, int i);
 
 /* Arithmetic */
 JtsVal jts_add(JtsVal a, JtsVal b);
@@ -88,9 +89,18 @@ JtsVal jts_type(JtsVal v);
 JtsVal jts_to_str(JtsVal v);
 JtsVal jts_to_num(JtsVal v);
 
+/* Command-line arguments (argv[0] is the program, like JTS GO's args()) */
+void   jts_set_args(int argc, char** argv);
+JtsVal jts_args(void);
+
 /* String methods */
 JtsVal jts_substring(JtsVal s, int start, int end);
 int    jts_string_len(JtsVal s);
 const char* jts_cstr(JtsVal v);
+JtsVal jts_find(JtsVal s, JtsVal needle);
+
+/* File I/O */
+JtsVal jts_read_file(JtsVal path);
+JtsVal jts_write_file(JtsVal path, JtsVal content);
 
 #endif /* JTS_RUNTIME_H */

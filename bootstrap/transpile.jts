@@ -1,8 +1,14 @@
-# JTS GO Bootstrap Transpiler v2
-# Compiles .jts to .c. Runs on the C VM.
-# Usage: jts transpile.jts <input.jts> <output.c>
+# JTS GO Bootstrap Transpiler — JTS GO -> C
+# Written entirely in JTS GO. Runs on the C VM, emits C that gcc compiles.
+# Usage: jts run transpile.jts <input.jts> <output.c>
+#
+# Supported subset:
+#   numbers, strings, arithmetic, comparison, logical ops
+#   if/elif/else, while, for-range, for-list
+#   func/return, assignment, +=, list index assign
+#   say ask str len type number append read_file write_file exit
+#   list literals, indexing (chained), .substring() .find() .len()
 
-# Token types
 TT_NUM = 1
 TT_STR = 2
 TT_ID = 3
@@ -34,6 +40,14 @@ TT_PCT = 27
 toks = []
 tpos = 0
 out = []
+declared = []
+funcs = []
+ginit = []
+flocals = []
+redir = []
+DQ = '"'
+SQ = "'"
+BS = "\\"
 
 func pk()
     if tpos < len(toks)
@@ -49,7 +63,26 @@ func adv()
 end
 
 func emit(s)
-    append(out, s)
+    append(cur_out(), s)
+end
+
+# Output redirection: emit() writes into the innermost active buffer, so a
+# function body can be captured and re-emitted after hoisting its locals.
+func cur_out()
+    if len(redir) > 0
+        return redir[len(redir) - 1]
+    end
+    return out
+end
+
+func redir_begin()
+    append(redir, [])
+end
+
+func redir_take()
+    got = redir[len(redir) - 1]
+    del redir[len(redir) - 1]
+    return got
 end
 
 func ind(d)
@@ -75,7 +108,7 @@ func scan(src)
                 p += 1
             end
         elif c == "\n"
-            append(toks, [TT_NEWLINE, ""])
+            append(toks, [TT_NEWLINE, "\n"])
             p += 1
         elif c >= "0" and c <= "9"
             s = p
@@ -83,17 +116,24 @@ func scan(src)
                 p += 1
             end
             append(toks, [TT_NUM, src.substring(s, p)])
-        elif c == '"'
+        elif c == "'"
             p += 1
-            s = p
-            while p < n and src.substring(p, p + 1) != '"'
+            sq = ""
+            while p < n and src.substring(p, p + 1) != "'"
+                sq = sq + src.substring(p, p + 1)
                 p += 1
             end
-            v = src.substring(s, p)
-            if p < n
+            append(toks, [TT_STR, sq])
+            p += 1
+        elif c == DQ
+            p += 1
+            sq = ""
+            while p < n and src.substring(p, p + 1) != DQ
+                sq = sq + src.substring(p, p + 1)
                 p += 1
             end
-            append(toks, [TT_STR, v])
+            append(toks, [TT_STR, sq])
+            p += 1
         elif (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
             s = p
             while p < n
@@ -182,7 +222,65 @@ func scan(src)
     append(toks, [TT_EOF, ""])
 end
 
-# ---- Expression parser (returns C string) ----
+# Normalize a condition expression to a plain C bool scalar.
+func cond(e)
+    if len(e) > 10 and e.substring(len(e) - 10, len(e)) == ".as.boolean"
+        return e
+    end
+    return e + ".as.boolean"
+end
+
+# Apply chained postfix operators (.method(), [i]) to a C expression.
+func postfix(base)
+    while true
+        if pk()[0] == TT_LBRACK
+            adv()
+            idx = pexpr()
+            adv()
+            base = "jts_get(" + base + ", (int)" + idx + ".as.num)"
+        elif pk()[0] == TT_DOT
+            adv()
+            mname = adv()[1]
+            if mname == "substring"
+                adv()
+                a1 = pexpr()
+                a2 = ""
+                if pk()[0] == TT_COMMA
+                    adv()
+                    a2 = pexpr()
+                else
+                    a2 = "jts_len(" + base + ")"
+                end
+                adv()
+                base = "jts_substring(" + base + ", (int)" + a1 + ".as.num, (int)" + a2 + ".as.num)"
+            elif mname == "find"
+                adv()
+                a1 = pexpr()
+                adv()
+                base = "jts_find(" + base + ", " + a1 + ")"
+            elif mname == "len"
+                base = "jts_len(" + base + ")"
+            else
+                if pk()[0] == TT_LPAREN
+                    adv()
+                    if pk()[0] != TT_RPAREN
+                        pexpr()
+                        while pk()[0] == TT_COMMA
+                            adv()
+                            pexpr()
+                        end
+                    end
+                    adv()
+                end
+            end
+        else
+            break
+        end
+    end
+    return base
+end
+
+# ---- Expression parser (returns a C expression string) ----
 func pexpr()
     return por()
 end
@@ -192,7 +290,7 @@ func por()
     while pk()[0] == TT_OR
         adv()
         r = pand()
-        l = "(" + l + " || " + r + ")"
+        l = "jts_bool(" + l + ".as.boolean || " + r + ".as.boolean)"
     end
     return l
 end
@@ -278,7 +376,7 @@ func pun()
     if pk()[0] == TT_NOT
         adv()
         v = ppri()
-        return "(!" + v + ")"
+        return "jts_not(" + v + ")"
     end
     return ppri()
 end
@@ -298,48 +396,61 @@ func ppri()
         while i < len(tv)
             ch = tv.substring(i, i + 1)
             if ch == "\n"
-                esc = esc + "\\n"
+                esc = esc + BS + "n"
             elif ch == "\t"
-                esc = esc + "\\t"
-            elif ch == '"'
-                esc = esc + "\\\""
-            elif ch == "\\"
-                esc = esc + "\\\\"
+                esc = esc + BS + "t"
+            elif ch == DQ
+                esc = esc + BS + DQ
+            elif ch == BS
+                esc = esc + BS + BS
             else
                 esc = esc + ch
             end
             i += 1
         end
-        return "jts_str_new(\"" + esc + "\")"
+        return "jts_str_new(" + DQ + esc + DQ + ")"
     end
     if tt == TT_LPAREN
         adv()
         e = pexpr()
-        adv() # consume )
-        return "(" + e + ")"
+        adv()
+        return postfix("(" + e + ")")
     end
     if tt == TT_LBRACK
-        # list literal [a, b, c] or []
-        adv() # [
+        adv()
         if pk()[0] == TT_RBRACK
             adv()
             return "jts_new_list()"
         end
-        e = pexpr()
+        n1 = pexpr()
+        if pk()[0] == TT_RBRACK
+            adv()
+            return "jts_list_new2(" + n1 + ", jts_nil())"
+        end
+        adv()
+        n2 = pexpr()
+        if pk()[0] == TT_RBRACK
+            adv()
+            return "jts_list_new2(" + n1 + ", " + n2 + ")"
+        end
+        acc = "jts_new_list()"
+        acc = "(jts_list_push(" + acc + ".as.list, " + n1 + "), " + acc + ")"
+        acc = "(jts_list_push(" + acc + ".as.list, " + n2 + "), " + acc + ")"
         while pk()[0] == TT_COMMA
             adv()
-            e = e + ", " + pexpr()
+            nx = pexpr()
+            acc = "(jts_list_push(" + acc + ".as.list, " + nx + "), " + acc + ")"
         end
-        adv() # ]
-        return "jts_new_list(" + e + ")"
+        adv()
+        return postfix(acc)
     end
     if tt == TT_ID
         adv()
         nm = tv
+        base = nm
         if pk()[0] == TT_LPAREN
-            adv() # (
+            adv()
             if nm == "say"
-                # say() uses jts_say (handles all types)
                 a = ""
                 if pk()[0] != TT_RPAREN
                     a = pexpr()
@@ -348,62 +459,86 @@ func ppri()
                         a = a + ", " + pexpr()
                     end
                 end
-                adv() # )
+                adv()
                 return "jts_say(" + a + ")"
             end
             if nm == "len"
                 a = pexpr()
-                adv() # )
-                return "jts_len(" + a + ")"
+                adv()
+                return postfix("jts_len(" + a + ")")
             end
             if nm == "append"
                 a = pexpr()
-                adv() # ,
+                adv()
                 b = pexpr()
-                adv() # )
+                adv()
                 return "(jts_list_push(" + a + ".as.list, " + b + "), jts_nil())"
             end
             if nm == "str"
                 a = pexpr()
-                adv() # )
-                return "jts_to_str(" + a + ")"
+                adv()
+                return postfix("jts_to_str(" + a + ")")
             end
             if nm == "ask"
                 a = pexpr()
-                adv() # )
-                return "jts_ask(" + a + ")"
+                adv()
+                return postfix("jts_ask(" + a + ")")
             end
             if nm == "type"
                 a = pexpr()
-                adv() # )
-                return "jts_type(" + a + ")"
+                adv()
+                return postfix("jts_type(" + a + ")")
             end
             if nm == "number"
                 a = pexpr()
-                adv() # )
-                return "atof(" + a + ")"
+                adv()
+                return postfix("jts_to_num(" + a + ")")
             end
-            a = ""
-            if pk()[0] != TT_RPAREN
+            if nm == "args"
+                adv()
+                return "jts_args()"
+            end
+            if nm == "read_file"
                 a = pexpr()
+                adv()
+                return postfix("jts_read_file(" + a + ")")
+            end
+            if nm == "write_file"
+                a = pexpr()
+                adv()
+                b = pexpr()
+                adv()
+                return "(jts_write_file(" + a + ", " + b + "), jts_nil())"
+            end
+            if nm == "exit"
+                a = "jts_num(0)"
+                if pk()[0] != TT_RPAREN
+                    a = pexpr()
+                end
+                adv()
+                return "(exit((int)" + a + ".as.num), jts_nil())"
+            end
+            ga = ""
+            if pk()[0] != TT_RPAREN
+                ga = pexpr()
                 while pk()[0] == TT_COMMA
                     adv()
-                    a = a + ", " + pexpr()
+                    ga = ga + ", " + pexpr()
                 end
             end
-            adv() # )
-            return nm + "(" + a + ")"
+            adv()
+            base = nm + "(" + ga + ")"
         end
-        if pk()[0] == TT_LBRACK
-            # list indexing x[i]
-            adv() # [
-            idx = pexpr()
-            adv() # ]
-            return "jts_get(" + nm + ", (int)" + idx + ".as.num)"
-        end
-        return nm
+        return postfix(base)
     end
-    say("Parse error: unexpected token " + tv)
+    say("Parse error: unexpected token '" + tv + "' at tpos " + str(tpos))
+    if tpos >= 3 and tpos + 3 < len(toks)
+        for j of tpos - 3 to tpos + 3
+            if j >= 0 and j < len(toks)
+                say("  tok " + str(j) + " type=" + str(toks[j][0]) + " val='" + toks[j][1] + "'")
+            end
+        end
+    end
     exit(1)
     return ""
 end
@@ -441,42 +576,81 @@ func pstmt(d)
             e = pexpr()
             emit(ind(d) + "return " + e + ";")
         else
-            emit(ind(d) + "return;")
+            emit(ind(d) + "return jts_nil();")
         end
         return
     end
-    # Assignment or expression statement
+    if tv == "del"
+        adv()
+        dv = adv()[1]
+        di = pexpr()
+        adv()
+        emit(ind(d) + "jts_del(" + dv + ", (int)" + di + ".as.num);")
+        return
+    end
     passign(d)
 end
 
 func pfunc(d)
-    adv() # func
-    nm = adv()[1] # name
-    adv() # (
+    adv()
+    nm = adv()[1]
+    adv()
     pars = ""
+    plist = []
     if pk()[0] != TT_RPAREN
         p = adv()[1]
         pars = "JtsVal " + p
+        append(plist, p)
         while pk()[0] == TT_COMMA
             adv()
             p = adv()[1]
             pars = pars + ", JtsVal " + p
+            append(plist, p)
         end
     end
-    adv() # )
+    adv()
     if pk()[0] == TT_NEWLINE
         adv()
     end
+    # Function-local variable scope: parameters plus fresh locals.
+    # Body statements are redirected into a scratch list so local declarations
+    # can be hoisted to the top of the function (JTS GO has one function scope).
+    mydepth = len(flocals)
+    append(flocals, [])
+    for pn of plist
+        append(flocals[mydepth], pn)
+    end
     emit(ind(d) + "JtsVal " + nm + "(" + pars + ") {")
+    # Body is captured first, then locals are hoisted above it.
+    redir_begin()
     pblock(d + 1)
+    body = redir_take()
+    for lv of flocals[mydepth]
+        isparam = false
+        for pn of plist
+            if pn == lv
+                isparam = true
+            end
+        end
+        if not isparam
+            emit(ind(d + 1) + "JtsVal " + lv + " = jts_nil();")
+        end
+    end
+    for bl of body
+        emit(bl)
+    end
     emit(ind(d) + "return jts_nil(); }")
-    adv() # end
+    adv()
+    # pop this function's scope (down to and including our own frame)
+    while len(flocals) > mydepth
+        del flocals[len(flocals) - 1]
+    end
 end
 
 func pif(d)
-    adv() # if
+    adv()
     c = pexpr()
-    emit(ind(d) + "if (" + c + ".as.boolean) {")
+    emit(ind(d) + "if (" + cond(c) + ") {")
     if pk()[0] == TT_NEWLINE
         adv()
     end
@@ -484,7 +658,7 @@ func pif(d)
     while pk()[1] == "elif"
         adv()
         ec = pexpr()
-        emit(ind(d) + "} else if (" + ec + ".as.boolean) {")
+        emit(ind(d) + "} else if (" + cond(ec) + ") {")
         if pk()[0] == TT_NEWLINE
             adv()
         end
@@ -499,48 +673,46 @@ func pif(d)
         pblock(d + 1)
     end
     emit(ind(d) + "}")
-    adv() # end
+    adv()
 end
 
 func pwhile(d)
-    adv() # while
+    adv()
     c = pexpr()
-    emit(ind(d) + "while (" + c + ".as.boolean) {")
+    emit(ind(d) + "while (" + cond(c) + ") {")
     if pk()[0] == TT_NEWLINE
         adv()
     end
     pblock(d + 1)
     emit(ind(d) + "}")
-    adv() # end
+    adv()
 end
 
 func pfor(d)
-    adv() # for
-    vn = adv()[1] # var
-    adv() # of
-    # Check if next is IDENT + "to" (range)
-    if pk()[0] == TT_ID and tpos + 2 < len(toks) and toks[tpos + 1][1] == "to"
-        nm = adv()[1]
-        adv() # to
+    adv()
+    vn = adv()[1]
+    adv()
+    first = pexpr()
+    if pk()[1] == "to"
+        adv()
         ep = pexpr()
-        emit(ind(d) + "for (int " + vn + " = " + nm + "; " + vn + " < " + ep + "; " + vn + "++) {")
+        emit(ind(d) + "for (JtsVal " + vn + " = " + first + "; " + cond("jts_lt(" + vn + ", " + ep + ")") + "; " + vn + " = jts_add(" + vn + ", jts_num(1))) {")
         if pk()[0] == TT_NEWLINE
             adv()
         end
         pblock(d + 1)
         emit(ind(d) + "}")
-        adv() # end
+        adv()
         return
     end
-    # Range from 0 to N
-    ep = pexpr()
-    emit(ind(d) + "for (int " + vn + " = 0; " + vn + " < " + ep + "; " + vn + "++) {")
+    idxv = "_jts_i" + str(d)
+    emit(ind(d) + "for (int " + idxv + " = 0; " + idxv + " < (int)jts_len(" + first + ").as.num; " + idxv + "++) { JtsVal " + vn + " = jts_get(" + first + ", " + idxv + ");")
     if pk()[0] == TT_NEWLINE
         adv()
     end
     pblock(d + 1)
     emit(ind(d) + "}")
-    adv() # end
+    adv()
 end
 
 func pblock(d)
@@ -557,22 +729,35 @@ func passign(d)
         nt = toks[tpos + 1]
         if nt[0] == TT_EQ
             nm = adv()[1]
-            adv() # =
+            adv()
             e = pexpr()
-            emit(ind(d) + "JtsVal " + nm + " = " + e + ";")
+            # Locals are hoisted to the top of the generated function, so this
+            # is always a plain assignment; only track first sighting.
+            if len(flocals) > 0
+                already = false
+                for dn of flocals[len(flocals) - 1]
+                    if dn == nm
+                        already = true
+                    end
+                end
+                if not already
+                    append(flocals[len(flocals) - 1], nm)
+                end
+            end
+            emit(ind(d) + nm + " = " + e + ";")
             return
         elif nt[0] == TT_PLUSEQ
             nm = adv()[1]
-            adv() # +=
+            adv()
             e = pexpr()
             emit(ind(d) + nm + " = jts_add(" + nm + ", " + e + ");")
             return
         elif nt[0] == TT_LBRACK
             nm = adv()[1]
-            adv() # [
+            adv()
             idx = pexpr()
-            adv() # ]
-            adv() # =
+            adv()
+            adv()
             e = pexpr()
             emit(ind(d) + "jts_list_set(" + nm + ", (int)" + idx + ".as.num, " + e + ");")
             return
@@ -583,37 +768,130 @@ func passign(d)
 end
 
 # ---- C codegen ----
+# Collect 'func NAME(params)' signatures by scanning ahead, so we can emit
+# forward declarations (C requires a prototype before first use, and JTS GO
+# does not hoist func declarations either).
+func collect_funcs()
+    i = tpos
+    while i < len(toks)
+        t = toks[i]
+        if t[0] == TT_ID and t[1] == "func" and i + 1 < len(toks)
+            nm = toks[i + 1][1]
+            j = i + 2
+            pars = ""
+            if j < len(toks) and toks[j][0] == TT_LPAREN
+                j += 1
+                # Collect identifier params separated by commas until ')'.
+                while j < len(toks) and toks[j][0] != TT_RPAREN
+                    if toks[j][0] == TT_ID
+                        if len(pars) > 0
+                            pars = pars + ", "
+                        end
+                        pars = pars + "JtsVal " + toks[j][1]
+                    end
+                    j += 1
+                end
+                j += 1
+            end
+            append(funcs, nm + "(" + pars + ")")
+        end
+        i += 1
+    end
+end
+
 func codegen()
-    emit("/* JTS GO Bootstrapped C — generated by transpile.jts */")
-    emit("#include \"jts_runtime.h\"")
+    emit("/* JTS GO bootstrapped C - generated by transpile.jts */")
+    emit("#include " + DQ + "jts_runtime.h" + DQ)
     emit("#include <stdio.h>")
     emit("#include <stdlib.h>")
     emit("#include <string.h>")
-    emit("#include <math.h>")
     emit("")
-    emit("int main(void){")
+    emit("typedef JtsVal (*JtsFn)(JtsVal, JtsVal);")
+    emit("")
+    for fn of funcs
+        emit("JtsVal " + fn + ";")
+    end
+    emit("")
+    # Pass 1: top-level statements that are not func definitions become
+    # globals. JTS GO allows only declarations at top level, so we emit each
+    # name as a bare global and run its initializer inside main().
     while pk()[0] != TT_EOF
-        pstmt(1)
         if pk()[0] == TT_NEWLINE
             adv()
+        elif pk()[1] == "func"
+            break
+        elif pk()[0] == TT_ID and tpos + 1 < len(toks) and toks[tpos + 1][0] == TT_EQ
+            gname = adv()[1]
+            adv()
+            gval = pexpr()
+            emit("JtsVal " + gname + ";")
+            append(ginit, "    " + gname + " = " + gval + ";")
+            append(declared, gname)
+        elif pk()[0] == TT_ID and tpos + 1 < len(toks) and toks[tpos + 1][0] == TT_PLUSEQ
+            gname = adv()[1]
+            adv()
+            gval = pexpr()
+            emit("JtsVal " + gname + ";")
+            append(ginit, "    " + gname + " = jts_add(" + gname + ", " + gval + ");")
+            append(declared, gname)
+        else
+            # Anything else at top level: emit as-is into a bootstrap function.
+            pstmt(0)
         end
     end
-    emit("return 0;}")
+    # Pass 2: emit function definitions; top-level statements go into main().
+    mainbody = []
+    append(flocals, [])
+    while pk()[0] != TT_EOF
+        if pk()[0] == TT_NEWLINE
+            adv()
+        elif pk()[1] == "func"
+            # Function definitions must be emitted at file scope.
+            redir_begin()
+            pstmt(0)
+            for fd of redir_take()
+                emit(fd)
+            end
+        else
+            redir_begin()
+            pstmt(0)
+            for mb of redir_take()
+                append(mainbody, mb)
+            end
+        end
+    end
+    mainlocals = flocals[len(flocals) - 1]
+    while len(flocals) > 0
+        del flocals[len(flocals) - 1]
+    end
+    emit("int main(int argc, char** argv){")
+    emit("(void)argc; (void)argv;")
+    emit("    jts_set_args(argc, argv);")
+    for gi of ginit
+        emit(gi)
+    end
+    for ml of mainlocals
+        emit("    JtsVal " + ml + " = jts_nil();")
+    end
+    for mb of mainbody
+        emit("    " + mb)
+    end
+    emit("    return 0;}")
 end
 
 # ---- Main ----
 argl = args()
 if len(argl) < 3
-    say("Usage: jts transpile.jts <input.jts> <output.c>")
+    say("Usage: jts run transpile.jts <input.jts> <output.c>")
     exit(0)
 end
 
 infile = argl[1]
 outfile = argl[2]
-say("Transpiling " + infile + " -> " + outfile)
 
 src = read_file(infile)
 scan(src)
+collect_funcs()
 codegen()
 
 content = ""
@@ -621,4 +899,3 @@ for line of out
     content = content + line + "\n"
 end
 write_file(outfile, content)
-say("Generated " + str(len(out)) + " lines of C.")
