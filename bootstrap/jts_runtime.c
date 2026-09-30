@@ -20,17 +20,18 @@ static char* jts_str_dup(const char* s) {
 }
 
 const char* jts_cstr(JtsVal v) {
-    switch (v.type) {
-        case VAL_STR: return v.as.str ? v.as.str : "";
-        case VAL_NUM: {
-            static char buf[64];
-            snprintf(buf, sizeof(buf), "%g", v.as.num);
-            return buf;
-        }
-        case VAL_BOOL: return v.as.boolean ? "true" : "false";
-        case VAL_NIL: return "nil";
-        default: return "<object>";
+    if (v.type == VAL_STR) return v.as.str ? v.as.str : "";
+    if (v.type == VAL_NIL) return "nil";
+    if (v.type == VAL_BOOL) return v.as.boolean ? "true" : "false";
+    if (v.type == VAL_NUM) {
+        static char bufs[4][64];
+        static int next = 0;
+        char* buf = bufs[next];
+        next = (next + 1) & 3;
+        snprintf(buf, 64, "%g", v.as.num);
+        return buf;
     }
+    return "<object>";
 }
 
 int jts_string_len(JtsVal s) {
@@ -109,12 +110,29 @@ JtsVal jts_del(JtsVal v, int i) {
     return removed;
 }
 
+/* Render a value into a caller-provided buffer. No shared/static storage, so
+   several conversions can be live at once (jts_add needs two). */
+static void jts_render(JtsVal v, char* buf, size_t cap) {
+    switch (v.type) {
+        case VAL_STR: {
+            const char* s = v.as.str ? v.as.str : "";
+            snprintf(buf, cap, "%s", s);
+            break;
+        }
+        case VAL_NUM: snprintf(buf, cap, "%g", v.as.num); break;
+        case VAL_BOOL: snprintf(buf, cap, "%s", v.as.boolean ? "true" : "false"); break;
+        case VAL_NIL: snprintf(buf, cap, "nil"); break;
+        default: snprintf(buf, cap, "<object>"); break;
+    }
+}
+
 /* --- Arithmetic --- */
 JtsVal jts_add(JtsVal a, JtsVal b) {
     if (a.type == VAL_STR || b.type == VAL_STR) {
-        const char* sa = jts_cstr(a);
-        const char* sb = jts_cstr(b);
-        int la = (int)strlen(sa), lb = (int)strlen(sb);
+        char sa[4096], sb[4096];
+        jts_render(a, sa, sizeof(sa));
+        jts_render(b, sb, sizeof(sb));
+        size_t la = strlen(sa), lb = strlen(sb);
         char* buf = (char*)malloc(la + lb + 1);
         memcpy(buf, sa, la);
         memcpy(buf + la, sb, lb + 1);

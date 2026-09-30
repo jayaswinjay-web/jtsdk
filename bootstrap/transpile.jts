@@ -45,6 +45,7 @@ funcs = []
 ginit = []
 flocals = []
 redir = []
+loopid = 0
 DQ = '"'
 SQ = "'"
 BS = "\\"
@@ -96,6 +97,20 @@ func ind(d)
 end
 
 # ---- Scanner ----
+# Translate one character that follows a backslash inside a string literal.
+func unescape(ch)
+    if ch == "n"
+        return "\n"
+    end
+    if ch == "t"
+        return "\t"
+    end
+    if ch == "r"
+        return "\r"
+    end
+    return ch
+end
+
 func scan(src)
     p = 0
     n = len(src)
@@ -116,24 +131,10 @@ func scan(src)
                 p += 1
             end
             append(toks, [TT_NUM, src.substring(s, p)])
-        elif c == "'"
-            p += 1
-            sq = ""
-            while p < n and src.substring(p, p + 1) != "'"
-                sq = sq + src.substring(p, p + 1)
-                p += 1
-            end
-            append(toks, [TT_STR, sq])
-            p += 1
+        elif c == SQ
+            p = scan_string(src, p + 1, SQ)
         elif c == DQ
-            p += 1
-            sq = ""
-            while p < n and src.substring(p, p + 1) != DQ
-                sq = sq + src.substring(p, p + 1)
-                p += 1
-            end
-            append(toks, [TT_STR, sq])
-            p += 1
+            p = scan_string(src, p + 1, DQ)
         elif (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
             s = p
             while p < n
@@ -222,6 +223,25 @@ func scan(src)
     append(toks, [TT_EOF, ""])
 end
 
+# Scan the body of a string literal, resolving backslash escapes. Returns the
+# decoded text; *pos is advanced past the closing quote.
+func scan_string(src, pos, quote)
+    p = pos
+    n = len(src)
+    acc = ""
+    while p < n and src.substring(p, p + 1) != quote
+        if src.substring(p, p + 1) == BS
+            p += 1
+            acc = acc + unescape(src.substring(p, p + 1))
+        else
+            acc = acc + src.substring(p, p + 1)
+        end
+        p += 1
+    end
+    append(toks, [TT_STR, acc])
+    return p + 1
+end
+
 # Normalize a condition expression to a plain C bool scalar.
 func cond(e)
     if len(e) > 10 and e.substring(len(e) - 10, len(e)) == ".as.boolean"
@@ -237,7 +257,7 @@ func postfix(base)
             adv()
             idx = pexpr()
             adv()
-            base = "jts_get(" + base + ", (int)" + idx + ".as.num)"
+            base = "jts_get(" + base + ", ((int)(" + idx + ").as.num))"
         elif pk()[0] == TT_DOT
             adv()
             mname = adv()[1]
@@ -252,7 +272,7 @@ func postfix(base)
                     a2 = "jts_len(" + base + ")"
                 end
                 adv()
-                base = "jts_substring(" + base + ", (int)" + a1 + ".as.num, (int)" + a2 + ".as.num)"
+                base = "jts_substring(" + base + ", ((int)(" + a1 + ").as.num), ((int)(" + a2 + ").as.num))"
             elif mname == "find"
                 adv()
                 a1 = pexpr()
@@ -399,6 +419,8 @@ func ppri()
                 esc = esc + BS + "n"
             elif ch == "\t"
                 esc = esc + BS + "t"
+            elif ch == "\r"
+                esc = esc + BS + "r"
             elif ch == DQ
                 esc = esc + BS + DQ
             elif ch == BS
@@ -516,7 +538,7 @@ func ppri()
                     a = pexpr()
                 end
                 adv()
-                return "(exit((int)" + a + ".as.num), jts_nil())"
+                return "(exit(((int)(" + a + ").as.num)), jts_nil())"
             end
             ga = ""
             if pk()[0] != TT_RPAREN
@@ -583,9 +605,15 @@ func pstmt(d)
     if tv == "del"
         adv()
         dv = adv()[1]
-        di = pexpr()
-        adv()
-        emit(ind(d) + "jts_del(" + dv + ", (int)" + di + ".as.num);")
+        # del NAME[INDEX] — the index is inside the brackets, so parse it
+        # directly rather than as a postfix expression on NAME.
+        di = ""
+        if pk()[0] == TT_LBRACK
+            adv()
+            di = pexpr()
+            adv()
+        end
+        emit(ind(d) + "jts_del(" + dv + ", ((int)(" + di + ").as.num));")
         return
     end
     passign(d)
@@ -705,8 +733,13 @@ func pfor(d)
         adv()
         return
     end
-    idxv = "_jts_i" + str(d)
-    emit(ind(d) + "for (int " + idxv + " = 0; " + idxv + " < (int)jts_len(" + first + ").as.num; " + idxv + "++) { JtsVal " + vn + " = jts_get(" + first + ", " + idxv + ");")
+    idxv = "_jts_i" + str(loopid)
+    srcv = "_jts_s" + str(loopid)
+    loopid += 1
+    # Bind the iterable to a local first: the expression must be evaluated
+    # once, not on every use of the loop bound and element.
+    emit(ind(d) + "JtsVal " + srcv + " = " + first + ";")
+    emit(ind(d) + "for (int " + idxv + " = 0; " + idxv + " < ((int)jts_len(" + srcv + ").as.num); " + idxv + "++) { JtsVal " + vn + " = jts_get(" + srcv + ", " + idxv + ");")
     if pk()[0] == TT_NEWLINE
         adv()
     end
@@ -759,7 +792,7 @@ func passign(d)
             adv()
             adv()
             e = pexpr()
-            emit(ind(d) + "jts_list_set(" + nm + ", (int)" + idx + ".as.num, " + e + ");")
+            emit(ind(d) + "jts_list_set(" + nm + ", ((int)(" + idx + ").as.num), " + e + ");")
             return
         end
     end
