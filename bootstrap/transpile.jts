@@ -247,6 +247,14 @@ func cond(e)
     if len(e) > 10 and e.substring(len(e) - 10, len(e)) == ".as.boolean"
         return e
     end
+    # A bare number literal is already a C truth value. Emitting .as.boolean
+    # on jts_num(...) would read the union's first byte, which is undefined.
+    if e == "jts_num(1)"
+        return "1"
+    end
+    if e == "jts_num(0)"
+        return "0"
+    end
     return e + ".as.boolean"
 end
 

@@ -129,13 +129,21 @@ static void jts_render(JtsVal v, char* buf, size_t cap) {
 /* --- Arithmetic --- */
 JtsVal jts_add(JtsVal a, JtsVal b) {
     if (a.type == VAL_STR || b.type == VAL_STR) {
-        char sa[4096], sb[4096];
-        jts_render(a, sa, sizeof(sa));
-        jts_render(b, sb, sizeof(sb));
-        size_t la = strlen(sa), lb = strlen(sb);
+        /* Lengths are taken from the operands directly: generated source lines
+           can be far longer than any fixed buffer, so nothing is truncated
+           into a bounded temporary. */
+        const char* pa = jts_cstr(a);
+        const char* pb = jts_cstr(b);
+        size_t la = (a.type == VAL_STR && a.as.str) ? strlen(a.as.str)
+                  : (a.type == VAL_NUM ? (size_t)snprintf(NULL, 0, "%g", a.as.num) : strlen(pa));
+        size_t lb = (b.type == VAL_STR && b.as.str) ? strlen(b.as.str)
+                  : (b.type == VAL_NUM ? (size_t)snprintf(NULL, 0, "%g", b.as.num) : strlen(pb));
         char* buf = (char*)malloc(la + lb + 1);
-        memcpy(buf, sa, la);
-        memcpy(buf + la, sb, lb + 1);
+        if (a.type == VAL_STR && a.as.str)      memcpy(buf, a.as.str, la);
+        else                                     snprintf(buf, la + 1, "%g", a.as.num);
+        if (b.type == VAL_STR && b.as.str)      memcpy(buf + la, b.as.str, lb);
+        else                                     snprintf(buf + la, lb + 1, "%g", b.as.num);
+        buf[la + lb] = '\0';
         JtsVal r = jts_str_new(buf);
         free(buf);
         return r;
@@ -177,10 +185,26 @@ JtsVal jts_eq(JtsVal a, JtsVal b) {
 }
 
 JtsVal jts_neq(JtsVal a, JtsVal b) { return jts_bool(!jts_eq(a, b).as.boolean); }
-JtsVal jts_lt(JtsVal a, JtsVal b)  { return jts_bool(a.as.num < b.as.num); }
-JtsVal jts_lte(JtsVal a, JtsVal b) { return jts_bool(a.as.num <= b.as.num); }
-JtsVal jts_gt(JtsVal a, JtsVal b)  { return jts_bool(a.as.num > b.as.num); }
-JtsVal jts_gte(JtsVal a, JtsVal b) { return jts_bool(a.as.num >= b.as.num); }
+
+/* Ordering comparison. Strings compare lexicographically; everything else
+   compares numerically. The transpiler relies on this to classify characters
+   with tests like (c >= "a" and c <= "z"), so string ordering must work. */
+static int jts_cmp(JtsVal a, JtsVal b) {
+    if (a.type == VAL_STR || b.type == VAL_STR) {
+        const char* sa = jts_cstr(a);
+        const char* sb = jts_cstr(b);
+        int r = strcmp(sa, sb);
+        return r < 0 ? -1 : (r > 0 ? 1 : 0);
+    }
+    if (a.as.num < b.as.num) return -1;
+    if (a.as.num > b.as.num) return 1;
+    return 0;
+}
+
+JtsVal jts_lt(JtsVal a, JtsVal b)  { return jts_bool(jts_cmp(a, b) < 0); }
+JtsVal jts_lte(JtsVal a, JtsVal b) { return jts_bool(jts_cmp(a, b) <= 0); }
+JtsVal jts_gt(JtsVal a, JtsVal b)  { return jts_bool(jts_cmp(a, b) > 0); }
+JtsVal jts_gte(JtsVal a, JtsVal b) { return jts_bool(jts_cmp(a, b) >= 0); }
 JtsVal jts_not(JtsVal a) {
     if (a.type == VAL_BOOL) return jts_bool(!a.as.boolean);
     if (a.type == VAL_NIL) return jts_bool(true);

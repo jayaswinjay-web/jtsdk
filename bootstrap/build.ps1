@@ -1,74 +1,77 @@
-# JTS GO Bootstrap Build Script
-# Compiles the JTS GO -> C transpiler and builds the runtime.
-# The transpiler itself is written in JTS GO (transpile.jts).
+# JTS GO Bootstrap Build
 #
-# Usage:
-#   powershell -ExecutionPolicy Bypass -File bootstrap\build.ps1
+# Demonstrates the full self-hosting pipeline:
 #
-# This script:
-#   1. Compiles jts_runtime.c -> jts_runtime.o
-#   2. Uses the existing JTS C VM to run transpile.jts (the transpiler)
-#   3. The transpiler can compile other JTS GO programs to C
-#   4. Links the compiled C against jts_runtime.o to produce native binaries
+#   stage 0  jts.exe (C VM)  --runs-->  transpile.jts
+#   stage 1  transpile.jts    --emits--> stage1.c     --gcc-->  jts_transpile.exe
+#   stage 2  jts_transpile.exe --emits--> stage2.c     --gcc-->  jts_transpile2.exe
+#   stage 3  jts_transpile2.exe --emits--> stage3.c   (must equal stage2.c)
 #
-# The bootstrap chain:
-#   C VM (jts.exe) -> runs transpile.jts -> produces .c files
-#   gcc compiles .c + jts_runtime.c -> native binary
+# The fixed point (stage2.c == stage3.c) is what "bootstrapped" means: the
+# compiler written in JTS GO reproduces itself, so the native binary needs no
+# C VM to compile further JTS GO programs.
+#
+# Usage:  powershell -ExecutionPolicy Bypass -File bootstrap\build.ps1
 
-$GCC = "D:\w64devkit\w64devkit\bin\gcc.exe"
-$JTS = "D:\jts programing language\bin\win32\jts.exe"
-$BOOTSTRAP_DIR = "D:\jts programing language\bootstrap"
-$RUNTIME_SRC = "$BOOTSTRAP_DIR\jts_runtime.c"
-$RUNTIME_OBJ = "$BOOTSTRAP_DIR\jts_runtime.o"
-$TRANSPILER_SRC = "$BOOTSTRAP_DIR\transpile.jts"
+$ErrorActionPreference = "Stop"
+$root    = Split-Path -Parent $PSScriptRoot
+$gccDir  = "D:\w64devkit\w64devkit\bin"
+$env:PATH = "$gccDir;" + $env:PATH
+$gcc     = Join-Path $gccDir "gcc.exe"
+$jts     = Join-Path $root "bin\win32\jts.exe"
+$boot    = $PSScriptRoot
+$work    = Join-Path $boot "build"
 
-Write-Host "=== JTS GO Bootstrap Build ==="
+if (-not (Test-Path $work)) { New-Item -ItemType Directory -Path $work | Out-Null }
+
+Write-Host "=== JTS GO Bootstrap ===" -ForegroundColor Cyan
 Write-Host ""
 
-# Step 1: Compile runtime
-Write-Host "[1/3] Compiling JTS GO runtime (jts_runtime.c -> jts_runtime.o)..."
-& $GCC -O2 -std=c11 -I $BOOTSTRAP_DIR -c $RUNTIME_SRC -o $RUNTIME_OBJ
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "ERROR: Runtime compilation failed!" -ForegroundColor Red
+# ---- runtime -----------------------------------------------------------------
+Write-Host "[1/5] Building runtime (jts_runtime.c)"
+& $gcc -O2 -std=c11 -I $boot -c (Join-Path $boot "jts_runtime.c") -o (Join-Path $work "jts_runtime.o")
+if ($LASTEXITCODE -ne 0) { throw "runtime build failed" }
+Write-Host "      ok" -ForegroundColor Green
+
+# ---- stage 1: C VM runs the transpiler on itself -----------------------------
+Write-Host "[2/5] stage1: jts.exe runs transpile.jts on itself"
+& $jts run (Join-Path $boot "transpile.jts") (Join-Path $boot "transpile.jts") (Join-Path $work "stage1.c")
+if ($LASTEXITCODE -ne 0) { throw "stage1 transpile failed" }
+$stage1Lines = (Get-Content (Join-Path $work "stage1.c")).Count
+Write-Host "      ok ($stage1Lines lines)" -ForegroundColor Green
+
+# ---- stage 1 binary ----------------------------------------------------------
+Write-Host "[3/5] Building native transpiler from stage1.c"
+& $gcc -O2 -std=c11 -I $boot -o (Join-Path $work "jts_transpile.exe") (Join-Path $work "stage1.c") (Join-Path $work "jts_runtime.o")
+if ($LASTEXITCODE -ne 0) { throw "stage1 native build failed" }
+Write-Host "      ok" -ForegroundColor Green
+
+# ---- stage 2: native transpiler compiles itself -------------------------------
+Write-Host "[4/5] stage2: native transpiler compiles itself"
+& (Join-Path $work "jts_transpile.exe") (Join-Path $boot "transpile.jts") (Join-Path $work "stage2.c")
+if ($LASTEXITCODE -ne 0) { throw "stage2 transpile failed" }
+$stage2Lines = (Get-Content (Join-Path $work "stage2.c")).Count
+Write-Host "      ok ($stage2Lines lines)" -ForegroundColor Green
+
+# ---- stage 3: prove the fixed point ------------------------------------------
+Write-Host "[5/5] stage3: second native transpiler, checking fixed point"
+& $gcc -O2 -std=c11 -I $boot -o (Join-Path $work "jts_transpile2.exe") (Join-Path $work "stage2.c") (Join-Path $work "jts_runtime.o")
+if ($LASTEXITCODE -ne 0) { throw "stage2 native build failed" }
+& (Join-Path $work "jts_transpile2.exe") (Join-Path $boot "transpile.jts") (Join-Path $work "stage3.c")
+if ($LASTEXITCODE -ne 0) { throw "stage3 transpile failed" }
+
+$a = Get-Content (Join-Path $work "stage2.c") -Raw
+$b = Get-Content (Join-Path $work "stage3.c") -Raw
+
+Write-Host ""
+if ($a -eq $b) {
+    Write-Host "BOOTSTRAP COMPLETE - stage2.c == stage3.c (fixed point reached)" -ForegroundColor Green
+    Write-Host ""
+    Write-Host "The transpiler is written in JTS GO and compiles itself."
+    Write-Host "The native compiler needs no C VM:" -ForegroundColor Cyan
+    Write-Host "  bootstrap\build\jts_transpile.exe input.jts output.c"
+    Write-Host "  gcc -I bootstrap -o app output.c bootstrap\jts_runtime.c -lm"
+} else {
+    Write-Host "NOT YET A FIXED POINT - stage2.c differs from stage3.c" -ForegroundColor Yellow
     exit 1
 }
-Write-Host "  OK: $RUNTIME_OBJ" -ForegroundColor Green
-
-# Step 2: Compile the transpiler itself (using C VM to run it on itself)
-Write-Host ""
-Write-Host "[2/3] Bootstrapping: running transpile.jts on itself via C VM..."
-$TRANSPILER_C = "$BOOTSTRAP_DIR\transpile_boot.c"
-& $JTS run $TRANSPILER_SRC $TRANSPILER_SRC $TRANSPILER_C
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "ERROR: Transpiler self-compilation failed!" -ForegroundColor Red
-    exit 1
-}
-Write-Host "  OK: Generated $TRANSPILER_C" -ForegroundColor Green
-
-# Step 3: Compile the bootstrap transpiler
-Write-Host ""
-Write-Host "[3/3] Compiling bootstrap transpiler (gcc)..."
-$TRANSPILER_EXE = "$BOOTSTRAP_DIR\jts_transpile.exe"
-& $GCC -O2 -std=c11 -I $BOOTSTRAP_DIR -o $TRANSPILER_EXE $TRANSPILER_C $RUNTIME_OBJ -lm
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "ERROR: Bootstrap transpiler compilation failed!" -ForegroundColor Red
-    exit 1
-}
-Write-Host "  OK: $TRANSPILER_EXE" -ForegroundColor Green
-
-Write-Host ""
-Write-Host "=== Bootstrap Complete! ===" -ForegroundColor Cyan
-Write-Host ""
-Write-Host "The bootstrap chain is now:"
-Write-Host "  C VM (jts.exe)          -> runs transpile.jts"
-Write-Host "  transpile.jts -> .c     -> gcc -> jts_transpile.exe (native!)"
-Write-Host ""
-Write-Host "Usage:"
-Write-Host "  # Using C VM (original):"
-Write-Host "  jts run bootstrap\transpile.jts input.jts output.c"
-Write-Host ""
-Write-Host "  # Using native transpiler (bootstrapped):"
-Write-Host "  bootstrap\jts_transpile.exe input.jts output.c"
-Write-Host ""
-Write-Host "  # Compile output:"
-Write-Host "  gcc -I bootstrap -o program output.c bootstrap\jts_runtime.c -lm"
