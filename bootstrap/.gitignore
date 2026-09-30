@@ -1,0 +1,8 @@
+﻿# bootstrap build output
+build/
+*.o
+*.exe
+stage1.c
+stage2.c
+stage3.c
+cov_*.c
