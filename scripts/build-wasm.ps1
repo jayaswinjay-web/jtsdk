@@ -32,8 +32,9 @@ New-Item -ItemType Directory -Force -Path "playground" | Out-Null
   -s WASM=1 `
   -s ENVIRONMENT=web `
   -s ALLOW_MEMORY_GROWTH=1 `
-  -s NO_EXIT_RUNTIME=1 
+  -s NO_EXIT_RUNTIME=1 `
   -s ASYNCIFY=1 `
+  -s ASYNCIFY_IMPORTS=[jts_read_stdin_js] `
   -s INVOKE_RUN=0 `
   -s MODULARIZE=0 `
   -s EXPORT_NAME=Module `

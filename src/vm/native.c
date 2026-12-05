@@ -951,6 +951,235 @@ static bool native_http_body(int arg_count, Value* args, Value* result) {
     return true;
 }
 
+#ifndef __EMSCRIPTEN__
+static bool jts_write_temp_body(const char* body, int len, char* out_path, size_t cap) {
+#if defined(_WIN32)
+    unsigned long pid = GetCurrentProcessId();
+#else
+    unsigned long pid = (unsigned long)getpid();
+#endif
+    snprintf(out_path, cap, "jts_http_body_%lu.tmp", pid);
+    FILE* f = fopen(out_path, "wb");
+    if (f == NULL) return false;
+    if (len > 0 && fwrite(body, 1, (size_t)len, f) != (size_t)len) { fclose(f); remove(out_path); return false; }
+    fclose(f);
+    return true;
+}
+
+static bool jts_parse_curl_output(const char* buf, size_t len, int* status_out, const char** body_out, size_t* body_len_out) {
+    if (len == 0) return false;
+    size_t idx = (size_t)-1;
+    for (size_t i = len; i > 0; i--) {
+        if (buf[i - 1] == '\n') { idx = i - 1; break; }
+    }
+    if (idx == (size_t)-1 || idx + 1 >= len) return false;
+    int status = 0;
+    for (size_t i = idx + 1; i < len; i++) {
+        if (buf[i] < '0' || buf[i] > '9') return false;
+        status = status * 10 + (buf[i] - '0');
+    }
+    *status_out = status;
+    *body_out = buf;
+    *body_len_out = idx;
+    return true;
+}
+
+#if defined(_WIN32)
+static bool jts_run_curl(const char* url, const char* body_file, char** out_buf, size_t* out_len) {
+    char curl_path[512];
+    curl_path[0] = '\0';
+    if (GetSystemDirectoryA(curl_path, (UINT)sizeof(curl_path)) > 0) {
+        strncat(curl_path, "\\curl.exe", sizeof(curl_path) - strlen(curl_path) - 1);
+        if (GetFileAttributesA(curl_path) == INVALID_FILE_ATTRIBUTES) curl_path[0] = '\0';
+    }
+    if (curl_path[0] == '\0') snprintf(curl_path, sizeof(curl_path), "curl.exe");
+    char cmdline[8192];
+    if (body_file != NULL) {
+        snprintf(cmdline, sizeof(cmdline), "\"%s\" -s -S -L --max-time 15 -w \"\\n%%{http_code}\" -X POST --data-binary \"@%s\" \"%s\"",
+                 curl_path, body_file, url);
+    } else {
+        snprintf(cmdline, sizeof(cmdline), "\"%s\" -s -S -L --max-time 15 -w \"\\n%%{http_code}\" \"%s\"",
+                 curl_path, url);
+    }
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+    HANDLE read_pipe = NULL, write_pipe = NULL;
+    if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) return false;
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags |= STARTF_USESTDHANDLES;
+    si.hStdOutput = write_pipe;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    if (!CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(read_pipe);
+        CloseHandle(write_pipe);
+        return false;
+    }
+    CloseHandle(write_pipe);
+    size_t capacity = 65536, total = 0;
+    char* buf = (char*)malloc(capacity);
+    if (buf == NULL) { CloseHandle(read_pipe); CloseHandle(pi.hProcess); CloseHandle(pi.hThread); return false; }
+    for (;;) {
+        if (total + 8192 > capacity) {
+            capacity *= 2;
+            char* grown = (char*)realloc(buf, capacity);
+            if (grown == NULL) break;
+            buf = grown;
+        }
+        DWORD got = 0;
+        if (!ReadFile(read_pipe, buf + total, 8192, &got, NULL) || got == 0) break;
+        total += got;
+    }
+    CloseHandle(read_pipe);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (exit_code != 0) { free(buf); return false; }
+    *out_buf = buf;
+    *out_len = total;
+    return true;
+}
+#else
+static char* jts_shell_quote(const char* s) {
+    size_t len = strlen(s);
+    char* out = (char*)malloc(len * 4 + 3);
+    if (out == NULL) return NULL;
+    char* o = out;
+    *o++ = '\'';
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] == '\'') { memcpy(o, "'\\''", 4); o += 4; }
+        else *o++ = s[i];
+    }
+    *o++ = '\'';
+    *o = '\0';
+    return out;
+}
+
+static bool jts_run_curl(const char* url, const char* body_file, char** out_buf, size_t* out_len) {
+    char* quoted_url = jts_shell_quote(url);
+    char* quoted_file = body_file != NULL ? jts_shell_quote(body_file) : NULL;
+    if (quoted_url == NULL || (body_file != NULL && quoted_file == NULL)) {
+        free(quoted_url); free(quoted_file);
+        return false;
+    }
+    char cmdline[8192];
+    if (body_file != NULL) {
+        snprintf(cmdline, sizeof(cmdline), "curl -s -S -L --max-time 15 -w '\\n%%{http_code}' -X POST --data-binary %s %s",
+                 quoted_file, quoted_url);
+    } else {
+        snprintf(cmdline, sizeof(cmdline), "curl -s -S -L --max-time 15 -w '\\n%%{http_code}' %s", quoted_url);
+    }
+    free(quoted_url);
+    free(quoted_file);
+    FILE* pp = popen(cmdline, "r");
+    if (pp == NULL) return false;
+    size_t capacity = 65536, total = 0;
+    char* buf = (char*)malloc(capacity);
+    if (buf == NULL) { pclose(pp); return false; }
+    for (;;) {
+        if (total + 8192 > capacity) {
+            capacity *= 2;
+            char* grown = (char*)realloc(buf, capacity);
+            if (grown == NULL) break;
+            buf = grown;
+        }
+        size_t got = fread(buf + total, 1, 8192, pp);
+        if (got == 0) break;
+        total += got;
+    }
+    int rc = pclose(pp);
+    if (rc != 0) { free(buf); return false; }
+    *out_buf = buf;
+    *out_len = total;
+    return true;
+}
+#endif
+
+static bool jts_https_via_curl(const char* url, int arg_count, Value* args, Value* result) {
+    /* Reject URLs that could break out of command-line quoting. */
+    for (const char* u = url; *u != '\0'; u++) {
+        unsigned char c = (unsigned char)*u;
+        if (*u == '"' || c <= ' ' || c == 127) {
+            native_set_last_error("https_request(): invalid character in URL");
+            fprintf(stderr, "JTS GO: https_request(): invalid character in URL\n");
+            return false;
+        }
+    }
+    const char* body_str = NULL;
+    int body_len = 0;
+    if (arg_count >= 2 && IS_STRING(args[1])) {
+        body_str = AS_CSTRING(args[1]);
+        body_len = AS_STRING(args[1])->length;
+    }
+    char body_path[512] = "";
+    const char* body_file = NULL;
+    if (body_str != NULL) {
+        if (!jts_write_temp_body(body_str, body_len, body_path, sizeof(body_path))) {
+            native_set_last_error("https_request(): cannot write request body temp file");
+            fprintf(stderr, "JTS GO: https_request(): cannot write request body temp file\n");
+            return false;
+        }
+        body_file = body_path;
+    }
+    char* out_buf = NULL;
+    size_t out_len = 0;
+    bool ok = jts_run_curl(url, body_file, &out_buf, &out_len);
+    if (body_file != NULL) remove(body_path);
+    if (!ok) {
+        native_set_last_error("https_request(): TLS/network request failed for '%s'", url);
+        fprintf(stderr, "JTS GO: https_request(): TLS/network request failed for '%s'\n", url);
+        return false;
+    }
+    int status = 0;
+    const char* body_out = NULL;
+    size_t body_out_len = 0;
+    if (!jts_parse_curl_output(out_buf, out_len, &status, &body_out, &body_out_len)) {
+        free(out_buf);
+        native_set_last_error("https_request(): malformed curl output for '%s'", url);
+        fprintf(stderr, "JTS GO: https_request(): malformed curl output for '%s'\n", url);
+        return false;
+    }
+    ObjList* result_list = new_list();
+    list_append(result_list, NUMBER_VAL(status));
+    list_append(result_list, OBJ_VAL(copy_string(body_out, (int)body_out_len)));
+    free(out_buf);
+    *result = OBJ_VAL(result_list);
+    return true;
+}
+#endif
+
+#ifdef __EMSCRIPTEN__
+EM_JS(int, jts_fetch_js, (const char* url, const char* method, const char* body), {
+    try {
+        var xhr = new XMLHttpRequest();
+        xhr.open(UTF8ToString(method), UTF8ToString(url), false);
+        xhr.send(body ? UTF8ToString(body) : null);
+        globalThis.__jts_fetch_status = xhr.status;
+        globalThis.__jts_fetch_body = xhr.responseText || "";
+        return 1;
+    } catch (e) {
+        return 0;
+    }
+});
+EM_JS(int, jts_fetch_status_js, (), { return globalThis.__jts_fetch_status | 0; });
+EM_JS(char*, jts_fetch_body_js, (), {
+    var s = globalThis.__jts_fetch_body || "";
+    var len = lengthBytesUTF8(s) + 1;
+    var buf = _malloc(len);
+    stringToUTF8(s, buf, len);
+    return buf;
+});
+#endif
+
 static bool native_http_request(int arg_count, Value* args, Value* result) {
     if (arg_count < 1) {
         fprintf(stderr, "JTS GO: http_request() expects at least 1 argument\n");
@@ -962,11 +1191,44 @@ static bool native_http_request(int arg_count, Value* args, Value* result) {
     }
 
 #ifdef __EMSCRIPTEN__
-    fprintf(stderr, "JTS GO: http_request() is not supported in the browser playground runtime\n");
-    *result = VOID_VAL;
-    return false;
+    {
+        const char* url = AS_CSTRING(args[0]);
+        const char* method = "GET";
+        const char* body = NULL;
+        if (arg_count >= 2 && IS_STRING(args[1])) {
+            method = "POST";
+            body = AS_CSTRING(args[1]);
+        }
+        int ok = jts_fetch_js(url, method, body);
+        if (!ok) {
+            native_set_last_error("https_request(): fetch failed (network/CORS) for '%s'", url);
+            fprintf(stderr, "JTS GO: https_request(): fetch failed (network/CORS) for '%s'\n", url);
+            return false;
+        }
+        ObjList* result_list = new_list();
+        list_append(result_list, NUMBER_VAL(jts_fetch_status_js()));
+        char* body_str = jts_fetch_body_js();
+        if (body_str != NULL) {
+            list_append(result_list, OBJ_VAL(copy_string(body_str, (int)strlen(body_str))));
+            free(body_str);
+        } else {
+            list_append(result_list, OBJ_VAL(copy_string("", 0)));
+        }
+        *result = OBJ_VAL(result_list);
+        return true;
+    }
 #else
     const char* url = AS_CSTRING(args[0]);
+    {
+        bool is_https = true;
+        const char* pfx = "https://";
+        for (int i = 0; i < 8; i++) {
+            char c = url[i];
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            if (c != pfx[i]) { is_https = false; break; }
+        }
+        if (is_https) return jts_https_via_curl(url, arg_count, args, result);
+    }
 
     char host[256] = {0};
     char path[256] = "/";
@@ -1056,14 +1318,56 @@ static bool native_http_request(int arg_count, Value* args, Value* result) {
     }
     closesocket(sock);
 
+    int status_code = 200;
+    {
+        const char* sp = strchr(response, ' ');
+        if (sp != NULL) { int v = atoi(sp + 1); if (v > 0) status_code = v; }
+    }
     ObjList* result_list = new_list();
-    list_append(result_list, NUMBER_VAL(200));
+    list_append(result_list, NUMBER_VAL(status_code));
 
     char* body_start = strstr(response, "\r\n\r\n");
     if (body_start) {
         body_start += 4;
         int body_len2 = total - (int)(body_start - response);
-        list_append(result_list, OBJ_VAL(copy_string(body_start, body_len2)));
+        bool chunked = false;
+        {
+            const char* needle = "chunked";
+            int nlen = 7;
+            int hlen2 = (int)(body_start - 4 - response);
+            for (int i = 0; i + nlen <= hlen2 && !chunked; i++) {
+                bool m = true;
+                for (int j = 0; j < nlen; j++) {
+                    char c = response[i + j];
+                    if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+                    if (c != needle[j]) { m = false; break; }
+                }
+                if (m) chunked = true;
+            }
+        }
+        if (chunked) {
+            char* decoded = (char*)malloc((size_t)body_len2 + 1);
+            int dlen = 0;
+            const char* p = body_start;
+            const char* endp = body_start + body_len2;
+            while (p < endp) {
+                const char* line_end = strstr(p, "\r\n");
+                if (line_end == NULL || line_end >= endp) break;
+                long sz = strtol(p, NULL, 16);
+                if (sz <= 0) break;
+                const char* data = line_end + 2;
+                if (data + sz > endp) sz = (long)(endp - data);
+                memcpy(decoded + dlen, data, (size_t)sz);
+                dlen += (int)sz;
+                p = data + sz;
+                if (p + 1 < endp && p[0] == '\r' && p[1] == '\n') p += 2;
+                else break;
+            }
+            list_append(result_list, OBJ_VAL(copy_string(decoded, dlen)));
+            free(decoded);
+        } else {
+            list_append(result_list, OBJ_VAL(copy_string(body_start, body_len2)));
+        }
     } else {
         list_append(result_list, OBJ_VAL(copy_string("", 0)));
     }
