@@ -59,9 +59,18 @@ static Chunk* current_chunk(Compiler* compiler) {
     return &compiler->function->chunk;
 }
 
+int jts_compile_error_lines[JTS_MAX_COMPILE_ERRORS];
+char jts_compile_error_messages[JTS_MAX_COMPILE_ERRORS][256];
+int jts_compile_error_count = 0;
+
 static void error_at(Compiler* compiler, Token* token, const char* message) {
     if (compiler->panic_mode) return;
     compiler->panic_mode = true;
+    if (jts_compile_error_count < JTS_MAX_COMPILE_ERRORS) {
+        jts_compile_error_lines[jts_compile_error_count] = token->line;
+        snprintf(jts_compile_error_messages[jts_compile_error_count], 256, "%s", message);
+        jts_compile_error_count++;
+    }
     fprintf(stderr, "[line %d] Error", token->line);
     if (token->type == TOKEN_EOF) {
         fprintf(stderr, " at end");
@@ -2485,6 +2494,7 @@ static void parse_precedence(Compiler* compiler, Precedence precedence) {
 }
 
 bool compile(const char* source, Chunk* chunk) {
+    jts_compile_error_count = 0;
     Scanner scanner;
     init_scanner(&scanner, source);
 

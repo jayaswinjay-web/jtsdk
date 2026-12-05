@@ -51,4 +51,10 @@ typedef struct Compiler {
 
 bool compile(const char* source, Chunk* chunk);
 
+/* Diagnostics captured from the most recent compile (used by `jts lsp`). */
+#define JTS_MAX_COMPILE_ERRORS 20
+extern int jts_compile_error_lines[JTS_MAX_COMPILE_ERRORS];
+extern char jts_compile_error_messages[JTS_MAX_COMPILE_ERRORS][256];
+extern int jts_compile_error_count;
+
 #endif

@@ -23,6 +23,8 @@
 /* Included after project headers: windows.h/winnt.h define TokenType,
    which would collide with compiler/scanner.h if included first. */
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #endif
 
 static ToolType detect_tool(const char* program_name) {
@@ -62,6 +64,7 @@ static void print_usage(const char* program_name) {
     printf("  jts test [dir]                 Run .jts test files in dir (default: tests)\n");
     printf("  jts fmt <file.jts>             Format a file in place (4-space indent)\n");
     printf("  jts lint <file.jts>            Report warnings for a file\n");
+    printf("  jts lsp                        Language server (JSON-RPC over stdio)\n");
     printf("  jts <file.jts>                 Compile and run (same as run)\n");
     printf("  jts                            Interactive REPL\n");
     printf("\nOptions:\n");
@@ -596,6 +599,766 @@ static int jts_lint_file(const char* path) {
     return 0;
 }
 
+/* ---- LSP-lite server (jts lsp): JSON-RPC over stdio ----
+   Supports initialize/shutdown/exit, didOpen/didChange/didClose with
+   compile diagnostics, completion, hover and definition over full-sync
+   documents. Offsets use byte columns (ASCII-accurate). */
+typedef struct {
+    char* buf;
+    size_t len, cap;
+} StrBuf;
+
+static void sb_init(StrBuf* sb) { sb->buf = NULL; sb->len = 0; sb->cap = 0; }
+static void sb_free(StrBuf* sb) { free(sb->buf); sb->buf = NULL; sb->len = sb->cap = 0; }
+static void sb_reserve(StrBuf* sb, size_t extra) {
+    if (sb->len + extra + 1 > sb->cap) {
+        size_t ncap = sb->cap < 256 ? 256 : sb->cap * 2;
+        while (ncap < sb->len + extra + 1) ncap *= 2;
+        sb->buf = (char*)realloc(sb->buf, ncap);
+        sb->cap = ncap;
+    }
+}
+static void sb_putn(StrBuf* sb, const char* s, size_t n) {
+    sb_reserve(sb, n);
+    memcpy(sb->buf + sb->len, s, n);
+    sb->len += n;
+    sb->buf[sb->len] = '\0';
+}
+static void sb_puts(StrBuf* sb, const char* s) { sb_putn(sb, s, strlen(s)); }
+static void sb_printf(StrBuf* sb, const char* fmt, ...) {
+    char tmp[1024];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(tmp, sizeof(tmp), fmt, args);
+    va_end(args);
+    sb_puts(sb, tmp);
+}
+static void sb_putc(StrBuf* sb, char c) { sb_putn(sb, &c, 1); }
+
+static void sb_put_json_escaped(StrBuf* sb, const char* s, int len) {
+    sb_putc(sb, '"');
+    for (int i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"') sb_puts(sb, "\\\"");
+        else if (c == '\\') sb_puts(sb, "\\\\");
+        else if (c == '\n') sb_puts(sb, "\\n");
+        else if (c == '\r') sb_puts(sb, "\\r");
+        else if (c == '\t') sb_puts(sb, "\\t");
+        else if (c < 0x20) sb_printf(sb, "\\u%04x", c);
+        else sb_putc(sb, (char)c);
+    }
+    sb_putc(sb, '"');
+}
+
+/* Parse a JSON string starting at s[pos]=='"'. Appends decoded bytes to out.
+   Returns position just past closing quote, or -1 on malformed input. */
+static int json_parse_string_at(const char* s, int len, int pos, StrBuf* out) {
+    if (pos >= len || s[pos] != '"') return -1;
+    pos++;
+    while (pos < len) {
+        char c = s[pos++];
+        if (c == '"') return pos;
+        if (c == '\\') {
+            if (pos >= len) return -1;
+            char e = s[pos++];
+            switch (e) {
+                case '"': sb_putc(out, '"'); break;
+                case '\\': sb_putc(out, '\\'); break;
+                case '/': sb_putc(out, '/'); break;
+                case 'b': sb_putc(out, '\b'); break;
+                case 'f': sb_putc(out, '\f'); break;
+                case 'n': sb_putc(out, '\n'); break;
+                case 'r': sb_putc(out, '\r'); break;
+                case 't': sb_putc(out, '\t'); break;
+                case 'u': {
+                    if (pos + 4 > len) return -1;
+                    int cp = 0;
+                    for (int k = 0; k < 4; k++) {
+                        char h = s[pos++];
+                        cp *= 16;
+                        if (h >= '0' && h <= '9') cp += h - '0';
+                        else if (h >= 'a' && h <= 'f') cp += h - 'a' + 10;
+                        else if (h >= 'A' && h <= 'F') cp += h - 'A' + 10;
+                        else return -1;
+                    }
+                    if (cp >= 0xD800 && cp <= 0xDBFF && pos + 6 <= len &&
+                        s[pos] == '\\' && s[pos + 1] == 'u') {
+                        pos += 2;
+                        int lo = 0;
+                        bool okhex = true;
+                        for (int k = 0; k < 4; k++) {
+                            char h = s[pos++];
+                            lo *= 16;
+                            if (h >= '0' && h <= '9') lo += h - '0';
+                            else if (h >= 'a' && h <= 'f') lo += h - 'a' + 10;
+                            else if (h >= 'A' && h <= 'F') lo += h - 'A' + 10;
+                            else { okhex = false; break; }
+                        }
+                        if (okhex && lo >= 0xDC00 && lo <= 0xDFFF) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        }
+                    }
+                    char enc[4];
+                    int en = jts_utf8_encode(enc, cp);
+                    sb_putn(out, enc, (size_t)en);
+                    break;
+                }
+                default: sb_putc(out, e); break;
+            }
+        } else {
+            sb_putc(out, c);
+        }
+    }
+    return -1;
+}
+
+static int json_find_key(const char* s, int len, const char* key, int from, bool last) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    int plen = (int)strlen(pat);
+    int found = -1;
+    for (int i = from; i + plen <= len; i++) {
+        if (memcmp(s + i, pat, (size_t)plen) == 0) {
+            if (!last) return i;
+            found = i;
+        }
+    }
+    return found;
+}
+
+/* Decoded string value for "key": ... ; caller frees. NULL if absent. from/last select occurrence range. */
+static char* json_get_string_field(const char* s, int len, const char* key, int from, bool last) {
+    int kpos = json_find_key(s, len, key, from, last);
+    if (kpos < 0) return NULL;
+    int pos = kpos + (int)strlen(key) + 2;
+    while (pos < len && (s[pos] == ' ' || s[pos] == ':' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r')) pos++;
+    StrBuf out;
+    sb_init(&out);
+    int endpos = json_parse_string_at(s, len, pos, &out);
+    if (endpos < 0) { sb_free(&out); return NULL; }
+    if (out.buf == NULL) { sb_init(&out); sb_puts(&out, ""); }
+    return out.buf;
+}
+
+static bool json_get_int_field_after(const char* s, int len, const char* key, int from, int* out) {
+    int kpos = json_find_key(s, len, key, from, false);
+    if (kpos < 0) return false;
+    int pos = kpos + (int)strlen(key) + 2;
+    while (pos < len && !(s[pos] == '-' || (s[pos] >= '0' && s[pos] <= '9'))) pos++;
+    if (pos >= len) return false;
+    *out = atoi(s + pos);
+    return true;
+}
+
+/* Raw id token (number literal or quoted string) copied verbatim; NULL if absent. */
+static char* json_get_id_raw(const char* s, int len) {
+    int kpos = json_find_key(s, len, "id", 0, false);
+    if (kpos < 0) return NULL;
+    int pos = kpos + 4;
+    while (pos < len && s[pos] != ':') pos++;
+    if (pos >= len) return NULL;
+    pos++;
+    while (pos < len && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r')) pos++;
+    if (pos >= len) return NULL;
+    int start = pos;
+    if (s[pos] == '"') {
+        StrBuf tmp;
+        sb_init(&tmp);
+        int endpos = json_parse_string_at(s, len, pos, &tmp);
+        sb_free(&tmp);
+        if (endpos < 0) return NULL;
+        pos = endpos;
+    } else {
+        while (pos < len && s[pos] != ',' && s[pos] != '}' && s[pos] != ' ' && s[pos] != '\n' && s[pos] != '\r' && s[pos] != '\t') pos++;
+    }
+    int n = pos - start;
+    char* raw = (char*)malloc((size_t)n + 1);
+    memcpy(raw, s + start, (size_t)n);
+    raw[n] = '\0';
+    return raw;
+}
+
+typedef struct {
+    char* uri;
+    char* text;
+} LspDoc;
+
+static LspDoc* lsp_docs = NULL;
+static int lsp_doc_count = 0, lsp_doc_capacity = 0;
+
+static LspDoc* lsp_find_doc(const char* uri) {
+    for (int i = 0; i < lsp_doc_count; i++) {
+        if (strcmp(lsp_docs[i].uri, uri) == 0) return &lsp_docs[i];
+    }
+    return NULL;
+}
+
+static void lsp_set_doc(const char* uri, const char* text) {
+    LspDoc* doc = lsp_find_doc(uri);
+    if (doc == NULL) {
+        if (lsp_doc_count == lsp_doc_capacity) {
+            lsp_doc_capacity = lsp_doc_capacity < 8 ? 8 : lsp_doc_capacity * 2;
+            lsp_docs = (LspDoc*)realloc(lsp_docs, sizeof(LspDoc) * (size_t)lsp_doc_capacity);
+        }
+        doc = &lsp_docs[lsp_doc_count++];
+        doc->uri = NULL;
+        doc->text = NULL;
+    }
+    free(doc->uri);
+    free(doc->text);
+    doc->uri = (char*)malloc(strlen(uri) + 1);
+    strcpy(doc->uri, uri);
+    doc->text = (char*)malloc(strlen(text) + 1);
+    strcpy(doc->text, text);
+}
+
+static void lsp_remove_doc(const char* uri) {
+    for (int i = 0; i < lsp_doc_count; i++) {
+        if (strcmp(lsp_docs[i].uri, uri) == 0) {
+            free(lsp_docs[i].uri);
+            free(lsp_docs[i].text);
+            memmove(&lsp_docs[i], &lsp_docs[i + 1], sizeof(LspDoc) * (size_t)(lsp_doc_count - i - 1));
+            lsp_doc_count--;
+            return;
+        }
+    }
+}
+
+static void lsp_send(const char* payload) {
+    fprintf(stdout, "Content-Length: %zu\r\n\r\n", strlen(payload));
+    fwrite(payload, 1, strlen(payload), stdout);
+    fflush(stdout);
+}
+
+static void lsp_publish_diagnostics(const char* uri, const char* source) {
+    bool ok = true;
+    if (source != NULL) {
+        init_vm();
+        Chunk chunk;
+        init_chunk(&chunk);
+        ok = compile(source, &chunk);
+        free_chunk(&chunk);
+        free_vm();
+    }
+    StrBuf sb;
+    sb_init(&sb);
+    sb_puts(&sb, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+    sb_put_json_escaped(&sb, uri, (int)strlen(uri));
+    sb_puts(&sb, ",\"diagnostics\":[");
+    int count = ok ? 0 : (jts_compile_error_count > 0 ? jts_compile_error_count : 1);
+    for (int i = 0; i < count; i++) {
+        int line = ok ? 1 : (i < jts_compile_error_count ? jts_compile_error_lines[i] : 1);
+        const char* msg = ok ? "" : (i < jts_compile_error_count ? jts_compile_error_messages[i] : "Compilation failed");
+        if (line < 1) line = 1;
+        if (i > 0) sb_putc(&sb, ',');
+        sb_printf(&sb, "{\"range\":{\"start\":{\"line\":%d,\"character\":0},\"end\":{\"line\":%d,\"character\":1}},\"severity\":1,\"source\":\"jts-lsp\",\"message\":", line - 1, line - 1);
+        sb_put_json_escaped(&sb, msg, (int)strlen(msg));
+        sb_putc(&sb, '}');
+    }
+    sb_puts(&sb, "]}}");
+    lsp_send(sb.buf);
+    sb_free(&sb);
+}
+
+typedef struct {
+    char* name;
+    char* sig;
+    int line;
+    int kind;
+} LspSymbol;
+
+static bool lsp_is_word_char(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+static bool lsp_starts_word(const char* s, const char* word) {
+    size_t wl = strlen(word);
+    if (strncmp(s, word, wl) != 0) return false;
+    char c = s[wl];
+    return c == '\0' || c == ' ' || c == '\t' || c == '(' || c == '\n' || c == '\r';
+}
+
+static int lsp_collect_symbols(const char* text, LspSymbol** out_symbols) {
+    LspSymbol* syms = NULL;
+    int count = 0, capacity = 0;
+    int line_no = 0;
+    const char* p = text;
+    while (*p != '\0') {
+        const char* line_start = p;
+        while (*p != '\0' && *p != '\n') p++;
+        int line_len = (int)(p - line_start);
+        if (*p == '\n') p++;
+        char* line = (char*)malloc((size_t)line_len + 1);
+        memcpy(line, line_start, (size_t)line_len);
+        line[line_len] = '\0';
+        char* t = line;
+        while (*t == ' ' || *t == '\t' || *t == '\r') t++;
+        char* trimmed_end = t + strlen(t);
+        while (trimmed_end > t && (trimmed_end[-1] == ' ' || trimmed_end[-1] == '\t' || trimmed_end[-1] == '\r')) trimmed_end--;
+        *trimmed_end = '\0';
+        const char* kind_at = NULL;
+        int kind = 0;
+        const char* name_at = NULL;
+        char* scan = t;
+        /* strip method modifiers */
+        for (;;) {
+            if (lsp_starts_word(scan, "private")) scan += 7;
+            else if (lsp_starts_word(scan, "protected")) scan += 9;
+            else if (lsp_starts_word(scan, "public")) scan += 6;
+            else if (lsp_starts_word(scan, "virtual")) scan += 7;
+            else if (lsp_starts_word(scan, "override")) scan += 8;
+            else if (lsp_starts_word(scan, "abstract")) scan += 8;
+            else break;
+            while (*scan == ' ' || *scan == '\t') scan++;
+        }
+        if (lsp_starts_word(scan, "func")) {
+            name_at = scan + 4;
+            while (*name_at == ' ' || *name_at == '\t') name_at++;
+            kind_at = scan;
+            kind = 3;
+        } else if (lsp_starts_word(scan, "class")) {
+            name_at = scan + 5;
+            while (*name_at == ' ' || *name_at == '\t') name_at++;
+            kind_at = scan;
+            kind = 7;
+        } else if (lsp_starts_word(scan, "namespace")) {
+            name_at = scan + 9;
+            while (*name_at == ' ' || *name_at == '\t') name_at++;
+            kind_at = scan;
+            kind = 9;
+        } else if (lsp_is_word_char(scan[0]) && !(scan[0] >= '0' && scan[0] <= '9')) {
+            const char* q = scan;
+            while (lsp_is_word_char(*q)) q++;
+            const char* r = q;
+            while (*r == ' ' || *r == '\t') r++;
+            if (*r == '=' && r[1] != '=') {
+                static const char* kws[] = {"if", "else", "elif", "while", "for", "return", "func", "class", NULL};
+                bool is_kw = false;
+                for (int k = 0; kws[k] != NULL; k++) if ((int)strlen(kws[k]) == (int)(q - scan) && memcmp(scan, kws[k], (size_t)(q - scan)) == 0) is_kw = true;
+                if (!is_kw) {
+                    name_at = scan;
+                    kind_at = scan;
+                    kind = 6;
+                }
+            }
+        }
+        if (name_at != NULL && lsp_is_word_char(name_at[0])) {
+            const char* nend = name_at;
+            while (lsp_is_word_char(*nend)) nend++;
+            if (count == capacity) {
+                capacity = capacity < 16 ? 16 : capacity * 2;
+                syms = (LspSymbol*)realloc(syms, sizeof(LspSymbol) * (size_t)capacity);
+            }
+            syms[count].name = (char*)malloc((size_t)(nend - name_at) + 1);
+            memcpy(syms[count].name, name_at, (size_t)(nend - name_at));
+            syms[count].name[nend - name_at] = '\0';
+            syms[count].sig = (char*)malloc(strlen(kind_at) + 1);
+            strcpy(syms[count].sig, kind_at);
+            syms[count].line = line_no;
+            syms[count].kind = kind;
+            count++;
+        }
+        free(line);
+        line_no++;
+    }
+    *out_symbols = syms;
+    return count;
+}
+
+static void lsp_free_symbols(LspSymbol* syms, int count) {
+    for (int i = 0; i < count; i++) {
+        free(syms[i].name);
+        free(syms[i].sig);
+    }
+    free(syms);
+}
+
+/* Word at (line, col-bytes). Returns malloc'd word or NULL; also word start col and whether preceded by '.'. */
+static char* lsp_word_at(const char* text, int want_line, int col, int* word_start_out, bool* member_out) {
+    int line = 0;
+    const char* p = text;
+    while (line < want_line) {
+        const char* nl = strchr(p, '\n');
+        if (nl == NULL) return NULL;
+        p = nl + 1;
+        line++;
+    }
+    const char* line_end = strchr(p, '\n');
+    int line_len = line_end ? (int)(line_end - p) : (int)strlen(p);
+    if (col < 0) col = 0;
+    if (col > line_len) col = line_len;
+    int start = col;
+    int end = col;
+    while (start > 0 && lsp_is_word_char(p[start - 1])) start--;
+    while (end < line_len && lsp_is_word_char(p[end])) end++;
+    if (start == end) return NULL;
+    *word_start_out = start;
+    *member_out = start > 0 && p[start - 1] == '.';
+    char* word = (char*)malloc((size_t)(end - start) + 1);
+    memcpy(word, p + start, (size_t)(end - start));
+    word[end - start] = '\0';
+    return word;
+}
+
+typedef struct {
+    const char* name;
+    const char* sig;
+    const char* doc;
+} LspBuiltin;
+
+static const LspBuiltin lsp_builtins[] = {
+    {"say", "say(...values)", "Print values to standard output."},
+    {"ask", "ask([prompt])", "Read one line of input and return it (typed)."},
+    {"len", "len(value)", "Length of a string, list, dict or set (code points for strings)."},
+    {"type", "type(value)", "Return the type name of a value."},
+    {"str", "str(value)", "Convert a value to its string representation."},
+    {"number", "number(value)", "Convert a string to a number."},
+    {"int", "int(value)", "Convert a value to an integer."},
+    {"append", "append(list, value)", "Append a value to a list."},
+    {"sort", "sort(list)", "Sort a list of numbers in place."},
+    {"sort_by", "sort_by(list, keyfunc)", "Return a new list sorted by keyfunc(item)."},
+    {"map_list", "map_list(list, func)", "Return a new list with func applied to each item."},
+    {"filter_list", "filter_list(list, func)", "Return items where func(item) is truthy."},
+    {"reduce_list", "reduce_list(list, func, initial)", "Fold a list with func(acc, item)."},
+    {"min_by", "min_by(list, keyfunc)", "Item with the smallest keyfunc value."},
+    {"max_by", "max_by(list, keyfunc)", "Item with the largest keyfunc value."},
+    {"find_index", "find_index(list, func)", "First index where func(item) is truthy, or -1."},
+    {"any_match", "any_match(list, func)", "True if func is truthy for any item."},
+    {"all_match", "all_match(list, func)", "True if func is truthy for all items."},
+    {"http_request", "http_request(url[, body])", "HTTP(S) request; returns [status, body]."},
+    {"http_server", "http_server(port[, handler])", "Create an HTTP server object."},
+    {"read_file", "read_file(path)", "Read a whole file as a string."},
+    {"write_file", "write_file(path, content)", "Write a string to a file."},
+    {"file_exists", "file_exists(path)", "True if the file exists."},
+    {"list_dir", "list_dir(path)", "Sorted list of names in a directory."},
+    {"thread_spawn", "thread_spawn(func[, args...])", "Run a function on a new thread; returns a thread id."},
+    {"thread_join", "thread_join(id)", "Wait for a thread and return its result."},
+    {"atomic_new", "atomic_new(initial)", "Create a shared atomic integer cell."},
+    {"atomic_inc", "atomic_inc(id)", "Atomically increment; returns the new value."},
+    {"atomic_get", "atomic_get(id)", "Read an atomic cell."},
+    {"typed_list", "typed_list(elem_type)", "Create an element-type-checked list."},
+    {"typed_append", "typed_append(list, value)", "Append with element type checking."},
+    {"typed_dict", "typed_dict(elem_type)", "Create an element-type-checked dict."},
+    {"typed_set", "typed_set(elem_type)", "Create an element-type-checked set."},
+    {"regex_search", "regex_search(pattern, text[, flags])", "True if the pattern matches anywhere in text."},
+    {"regex_match", "regex_match(pattern, text[, flags])", "True if the pattern matches the whole text."},
+    {"regex_find", "regex_find(pattern, text[, flags])", "First match text, or void."},
+    {"regex_replace", "regex_replace(text, pattern, replacement[, flags])", "Replace matches; $0-$9 are groups."},
+    {"error_new", "error_new(type, message)", "Create a typed error dict to throw."},
+    {"error_type", "error_type(err)", "Type name of a typed or plain error."},
+    {"error_message", "error_message(err)", "Message of a typed or plain error."},
+    {"ffi_load", "ffi_load(path)", "Load a shared library (native only)."},
+    {"ffi_call_i", "ffi_call_i(func_id[, args...])", "Call a C function returning an integer."},
+    {"time_ms", "time_ms()", "Current epoch time in milliseconds (exact int64)."},
+    {"clock_ms", "clock_ms()", "Monotonic clock in milliseconds."},
+    {"sleep", "sleep(seconds)", "Sleep; releases the VM lock so threads can run."},
+    {"json_parse", "json_parse(text)", "Parse JSON text into JTS values."},
+    {"json_stringify", "json_stringify(value)", "Serialize a value to JSON text."},
+    {"tensor", "tensor(list)", "Create a tensor from a flat list."},
+    {"sigmoid", "sigmoid(x)", "Sigmoid activation."},
+    {"relu", "relu(x)", "ReLU activation."},
+    {"mse", "mse(predictions, actuals)", "Mean squared error."},
+    {NULL, NULL, NULL}
+};
+
+static const char* lsp_keywords[] = {
+    "say", "func", "if", "else", "elif", "while", "for", "end", "return",
+    "class", "namespace", "abstract", "virtual", "override", "private",
+    "protected", "public", "try", "catch", "finally", "throw", "defer",
+    "new", "extends", "super", "self", "true", "false", "void", "bring",
+    "del", "assert", "and", "or", "not", "in", "of", "to", "is", "yield",
+    "ask", "len", "type", NULL
+};
+
+static const char* lsp_method_names[] = {
+    "upper", "lower", "trim", "split", "contains", "replace", "substring",
+    "starts_with", "ends_with", "length", "append", "pop", "sort", "reverse",
+    "index", "keys", "values", "items", "get", "has", "update", "add",
+    "remove", "clear", "copy", "extend", "insert", "find", "count",
+    "capitalize", "title", "swapcase", "is_digit", "is_alpha", "is_alnum",
+    "is_space", "is_upper", "is_lower", "zfill", "ljust", "rjust", "center",
+    "join", "lstrip", "rstrip", "splitlines", "format", "_add", "_sub",
+    "_mul", "_div", "_mod", "_neg", "_eq", "_lt", "_str", "init", "destroy",
+    NULL
+};
+
+static void lsp_respond(StrBuf* result_sb, const char* id_raw) {
+    StrBuf out;
+    sb_init(&out);
+    sb_puts(&out, "{\"jsonrpc\":\"2.0\",\"id\":");
+    sb_puts(&out, id_raw);
+    sb_puts(&out, ",\"result\":");
+    sb_puts(&out, result_sb->buf ? result_sb->buf : "null");
+    sb_putc(&out, '}');
+    lsp_send(out.buf);
+    sb_free(&out);
+}
+
+static void lsp_respond_error(const char* id_raw, int code, const char* message) {
+    StrBuf out;
+    sb_init(&out);
+    sb_puts(&out, "{\"jsonrpc\":\"2.0\",\"id\":");
+    sb_puts(&out, id_raw);
+    sb_printf(&out, ",\"error\":{\"code\":%d,\"message\":", code);
+    sb_put_json_escaped(&out, message, (int)strlen(message));
+    sb_puts(&out, "}}");
+    lsp_send(out.buf);
+    sb_free(&out);
+}
+
+static void lsp_add_item(StrBuf* sb, bool* first, const char* label, int kind, const char* detail) {
+    if (!*first) sb_putc(sb, ',');
+    *first = false;
+    sb_puts(sb, "{\"label\":");
+    sb_put_json_escaped(sb, label, (int)strlen(label));
+    sb_printf(sb, ",\"kind\":%d", kind);
+    if (detail != NULL) {
+        sb_puts(sb, ",\"detail\":");
+        sb_put_json_escaped(sb, detail, (int)strlen(detail));
+    }
+    sb_putc(sb, '}');
+}
+
+static bool lsp_parse_position(const char* payload, int len, int* line_out, int* char_out) {
+    int ppos = json_find_key(payload, len, "position", 0, false);
+    if (ppos < 0) return false;
+    if (!json_get_int_field_after(payload, len, "line", ppos, line_out)) return false;
+    if (!json_get_int_field_after(payload, len, "character", ppos, char_out)) return false;
+    return true;
+}
+
+static int jts_lsp(void) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    bool shutdown_received = false;
+    char header[1024];
+    for (;;) {
+        int content_length = 0;
+        bool any_header = false;
+        while (fgets(header, sizeof(header), stdin) != NULL) {
+            any_header = true;
+            if (strcmp(header, "\r\n") == 0 || strcmp(header, "\n") == 0) break;
+            if (strlen(header) >= 15) {
+                char low[16];
+                for (int i = 0; i < 15; i++) low[i] = (char)(header[i] >= 'A' && header[i] <= 'Z' ? header[i] + 32 : header[i]);
+                low[15] = '\0';
+                if (memcmp(low, "content-length:", 15) == 0) content_length = atoi(header + 15);
+            }
+        }
+        if (!any_header || content_length <= 0) break;
+        char* payload = (char*)malloc((size_t)content_length + 1);
+        if (payload == NULL) break;
+        size_t read_total = 0;
+        while (read_total < (size_t)content_length) {
+            size_t got = fread(payload + read_total, 1, (size_t)content_length - read_total, stdin);
+            if (got == 0) break;
+            read_total += got;
+        }
+        payload[read_total] = '\0';
+        int plen = (int)read_total;
+
+        char* method = json_get_string_field(payload, plen, "method", 0, false);
+        char* id_raw = json_get_id_raw(payload, plen);
+        bool is_request = id_raw != NULL;
+        int action = 0; /* 1 = exit loop */
+        if (method != NULL) {
+            if (strcmp(method, "initialize") == 0) {
+                StrBuf res; sb_init(&res);
+                sb_puts(&res, "{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"hoverProvider\":true,\"definitionProvider\":true},\"serverInfo\":{\"name\":\"jts-lsp\",\"version\":\"0.1.0\"}}");
+                if (is_request) lsp_respond(&res, id_raw);
+                sb_free(&res);
+            } else if (strcmp(method, "shutdown") == 0) {
+                shutdown_received = true;
+                if (is_request) {
+                    StrBuf res; sb_init(&res); sb_puts(&res, "null");
+                    lsp_respond(&res, id_raw);
+                    sb_free(&res);
+                }
+            } else if (strcmp(method, "exit") == 0) {
+                action = 1;
+            } else if (strcmp(method, "initialized") == 0) {
+                /* notification: nothing to do */
+            } else if (strcmp(method, "textDocument/didOpen") == 0 ||
+                       strcmp(method, "textDocument/didChange") == 0) {
+                char* uri = json_get_string_field(payload, plen, "uri", 0, false);
+                char* text = json_get_string_field(payload, plen, "text", 0, true);
+                if (uri != NULL && text != NULL) {
+                    lsp_set_doc(uri, text);
+                    lsp_publish_diagnostics(uri, text);
+                }
+                free(uri);
+                free(text);
+            } else if (strcmp(method, "textDocument/didClose") == 0) {
+                char* uri = json_get_string_field(payload, plen, "uri", 0, false);
+                if (uri != NULL) {
+                    lsp_publish_diagnostics(uri, NULL);
+                    lsp_remove_doc(uri);
+                }
+                free(uri);
+            } else if (strcmp(method, "textDocument/completion") == 0) {
+                StrBuf res; sb_init(&res);
+                sb_putc(&res, '[');
+                char* uri = json_get_string_field(payload, plen, "uri", 0, false);
+                int pline = 0, pchar = 0;
+                bool first = true;
+                LspDoc* doc = uri != NULL ? lsp_find_doc(uri) : NULL;
+                if (doc != NULL && lsp_parse_position(payload, plen, &pline, &pchar)) {
+                    int wstart = 0;
+                    bool is_member = false;
+                    char* word = lsp_word_at(doc->text, pline, pchar, &wstart, &is_member);
+                    if (!is_member) {
+                        const char* lp = doc->text;
+                        for (int li = 0; li < pline; li++) {
+                            const char* nl = strchr(lp, '\n');
+                            if (nl == NULL) { lp = NULL; break; }
+                            lp = nl + 1;
+                        }
+                        if (lp != NULL && pchar > 0 && lp[pchar - 1] == '.') is_member = true;
+                    }
+                    /* prefix = word portion before cursor */
+                    int prefix_len = 0;
+                    if (word != NULL) {
+                        int wlen = (int)strlen(word);
+                        int used = pchar - wstart;
+                        if (used < 0) used = 0;
+                        if (used > wlen) used = wlen;
+                        prefix_len = used;
+                    }
+                    if (is_member) {
+                        for (int i = 0; lsp_method_names[i] != NULL; i++) {
+                            if (prefix_len == 0 || strncmp(lsp_method_names[i], word, (size_t)prefix_len) == 0) {
+                                if (word == NULL || strncmp(lsp_method_names[i], word, (size_t)prefix_len) == 0)
+                                    lsp_add_item(&res, &first, lsp_method_names[i], 2, "method");
+                            }
+                        }
+                    } else {
+                        for (int i = 0; lsp_keywords[i] != NULL; i++) {
+                            if (word == NULL || strncmp(lsp_keywords[i], word, (size_t)prefix_len) == 0)
+                                lsp_add_item(&res, &first, lsp_keywords[i], 14, "keyword");
+                        }
+                        for (int i = 0; lsp_builtins[i].name != NULL; i++) {
+                            bool dup_kw = false;
+                            for (int k = 0; lsp_keywords[k] != NULL; k++) {
+                                if (strcmp(lsp_keywords[k], lsp_builtins[i].name) == 0) { dup_kw = true; break; }
+                            }
+                            if (dup_kw) continue;
+                            if (word == NULL || strncmp(lsp_builtins[i].name, word, (size_t)prefix_len) == 0)
+                                lsp_add_item(&res, &first, lsp_builtins[i].name, 3, lsp_builtins[i].sig);
+                        }
+                        LspSymbol* syms = NULL;
+                        int scount = lsp_collect_symbols(doc->text, &syms);
+                        for (int i = 0; i < scount; i++) {
+                            if (word == NULL || strncmp(syms[i].name, word, (size_t)prefix_len) == 0)
+                                lsp_add_item(&res, &first, syms[i].name, syms[i].kind, syms[i].sig);
+                        }
+                        lsp_free_symbols(syms, scount);
+                    }
+                    free(word);
+                }
+                sb_putc(&res, ']');
+                if (is_request) lsp_respond(&res, id_raw);
+                sb_free(&res);
+                free(uri);
+            } else if (strcmp(method, "textDocument/hover") == 0) {
+                StrBuf res; sb_init(&res);
+                sb_puts(&res, "null");
+                char* uri = json_get_string_field(payload, plen, "uri", 0, false);
+                int pline = 0, pchar = 0;
+                LspDoc* doc = uri != NULL ? lsp_find_doc(uri) : NULL;
+                if (doc != NULL && lsp_parse_position(payload, plen, &pline, &pchar)) {
+                    int wstart = 0;
+                    bool is_member = false;
+                    char* word = lsp_word_at(doc->text, pline, pchar, &wstart, &is_member);
+                    if (word != NULL) {
+                        char* hover_text = NULL;
+                        bool hover_owned = false;
+                        LspSymbol* syms = NULL;
+                        int scount = lsp_collect_symbols(doc->text, &syms);
+                        for (int i = 0; i < scount; i++) {
+                            if (strcmp(syms[i].name, word) == 0) {
+                                hover_text = syms[i].sig;
+                                break;
+                            }
+                        }
+                        if (hover_text == NULL) {
+                            for (int i = 0; lsp_builtins[i].name != NULL; i++) {
+                                if (strcmp(lsp_builtins[i].name, word) == 0) {
+                                    StrBuf hb; sb_init(&hb);
+                                    sb_printf(&hb, "```jts\n%s\n```\n%s", lsp_builtins[i].sig, lsp_builtins[i].doc);
+                                    hover_text = hb.buf;
+                                    /* hb.buf ownership moved to hover_text handling below via copy */
+                                    StrBuf copy; sb_init(&copy); sb_puts(&copy, hover_text);
+                                    hover_text = copy.buf;
+                                    hover_owned = true;
+                                    sb_free(&hb);
+                                    break;
+                                }
+                            }
+                        }
+                        if (hover_text != NULL) {
+                            sb_free(&res);
+                            sb_init(&res);
+                            sb_puts(&res, "{\"contents\":{\"kind\":\"markdown\",\"value\":");
+                            sb_put_json_escaped(&res, hover_text, (int)strlen(hover_text));
+                            sb_printf(&res, "},\"range\":{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}}}",
+                                      pline, wstart, pline, wstart + (int)strlen(word));
+                        }
+                        if (hover_owned) free(hover_text);
+                        lsp_free_symbols(syms, scount);
+                        free(word);
+                    }
+                }
+                if (is_request) lsp_respond(&res, id_raw);
+                sb_free(&res);
+                free(uri);
+            } else if (strcmp(method, "textDocument/definition") == 0) {
+                StrBuf res; sb_init(&res);
+                sb_puts(&res, "null");
+                char* uri = json_get_string_field(payload, plen, "uri", 0, false);
+                int pline = 0, pchar = 0;
+                LspDoc* doc = uri != NULL ? lsp_find_doc(uri) : NULL;
+                if (doc != NULL && lsp_parse_position(payload, plen, &pline, &pchar)) {
+                    int wstart = 0;
+                    bool is_member = false;
+                    char* word = lsp_word_at(doc->text, pline, pchar, &wstart, &is_member);
+                    if (word != NULL && !is_member) {
+                        LspSymbol* syms = NULL;
+                        int scount = lsp_collect_symbols(doc->text, &syms);
+                        for (int i = 0; i < scount; i++) {
+                            if (strcmp(syms[i].name, word) == 0) {
+                                sb_free(&res);
+                                sb_init(&res);
+                                sb_puts(&res, "{\"uri\":");
+                                sb_put_json_escaped(&res, uri, (int)strlen(uri));
+                                sb_printf(&res, ",\"range\":{\"start\":{\"line\":%d,\"character\":0},\"end\":{\"line\":%d,\"character\":%d}}}",
+                                          syms[i].line, syms[i].line, (int)strlen(syms[i].sig));
+                                break;
+                            }
+                        }
+                        lsp_free_symbols(syms, scount);
+                    }
+                    free(word);
+                }
+                if (is_request) lsp_respond(&res, id_raw);
+                sb_free(&res);
+                free(uri);
+            } else if (is_request) {
+                StrBuf emsg; sb_init(&emsg);
+                sb_printf(&emsg, "Method not found: %s", method);
+                lsp_respond_error(id_raw, -32601, emsg.buf ? emsg.buf : "Method not found");
+                sb_free(&emsg);
+            }
+        }
+        free(method);
+        free(id_raw);
+        free(payload);
+        if (action == 1) break;
+    }
+    return shutdown_received ? 0 : 1;
+}
+
 static int cmp_test_names(const void* a, const void* b) {
     return strcmp(*(char* const*)a, *(char* const*)b);
 }
@@ -974,7 +1737,7 @@ int main(int argc, const char* argv[]) {
         bool first_is_command_or_file = false;
         if (argc > 1) {
             const char* a1 = argv[1];
-            const char* commands[] = {"init", "new", "run", "build", "test", "fmt", "lint",
+            const char* commands[] = {"init", "new", "run", "build", "test", "fmt", "lint", "lsp",
                 "--help", "-h", "--version", "-v", "--update", "-u", "--debug", NULL};
             for (int c = 0; commands[c] != NULL; c++) {
                 if (strcmp(a1, commands[c]) == 0) first_is_command_or_file = true;
@@ -1051,6 +1814,9 @@ int main(int argc, const char* argv[]) {
                 fprintf(stderr, "Usage: jts run <file.jts> [args...]\n");
                 return 1;
             }
+        }
+        if (strcmp(argv[i], "lsp") == 0) {
+            return jts_lsp();
         }
         if (strcmp(argv[i], "fmt") == 0) {
             if (i + 1 < argc) return jts_fmt_file(argv[++i]);
