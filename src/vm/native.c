@@ -4215,6 +4215,1084 @@ static bool native_typed_set_contains(int arg_count, Value* args, Value* result)
     return true;
 }
 
+/* ---- Regex engine (subset, no external dependencies) ----
+   Syntax: literals, '.', classes [a-z] [^...], escapes \d\w\s\D\W\S\b\B,
+   groups (...) capturing, (?:...) non-capturing, alternation |,
+   quantifiers * + ? {n} {n,} {n,m} (greedy), anchors ^ $. Optional
+   trailing flags argument: "i" for case-insensitive matching. */
+typedef struct { int32_t lo, hi; } RxRange;
+typedef struct {
+    RxRange* ranges;
+    int range_count, range_capacity;
+    bool negated;
+    bool has_digit, has_nondigit, has_word, has_nword, has_space, has_nspace;
+} RxClass;
+
+typedef enum { RXN_CHAR, RXN_ANY, RXN_CLASS, RXN_CONCAT, RXN_ALT, RXN_GROUP, RXN_REPEAT, RXN_ASTART, RXN_AEND, RXN_WB, RXN_NWB } RxNodeType;
+typedef struct RxNode {
+    RxNodeType type;
+    int32_t ch;
+    RxClass cls;
+    struct RxNode** children;
+    int child_count, child_capacity;
+    struct RxNode* child;
+    int min_rep, max_rep;
+    int group_idx;
+} RxNode;
+
+typedef struct {
+    const int32_t* pat;
+    int patlen;
+    int pos;
+    int ngroups;
+    bool case_i;
+    char err[160];
+} RxParser;
+
+static RxNode* rx_new_node(RxNodeType type) {
+    RxNode* node = (RxNode*)calloc(1, sizeof(RxNode));
+    if (node) node->type = type;
+    return node;
+}
+
+static void rx_add_child(RxNode* parent, RxNode* child) {
+    if (parent->child_count == parent->child_capacity) {
+        parent->child_capacity = parent->child_capacity < 4 ? 4 : parent->child_capacity * 2;
+        parent->children = (RxNode**)realloc(parent->children, sizeof(RxNode*) * (size_t)parent->child_capacity);
+    }
+    parent->children[parent->child_count++] = child;
+}
+
+static void rx_class_add_range(RxClass* cls, int32_t lo, int32_t hi) {
+    if (cls->range_count == cls->range_capacity) {
+        cls->range_capacity = cls->range_capacity < 8 ? 8 : cls->range_capacity * 2;
+        cls->ranges = (RxRange*)realloc(cls->ranges, sizeof(RxRange) * (size_t)cls->range_capacity);
+    }
+    cls->ranges[cls->range_count].lo = lo;
+    cls->ranges[cls->range_count].hi = hi;
+    cls->range_count++;
+}
+
+static void rx_free_tree(RxNode* node) {
+    if (node == NULL) return;
+    for (int i = 0; i < node->child_count; i++) rx_free_tree(node->children[i]);
+    free(node->children);
+    rx_free_tree(node->child);
+    free(node->cls.ranges);
+    free(node);
+}
+
+static RxNode* rx_parse_alt(RxParser* parser);
+
+static bool rx_is_word_cp(int32_t cp) {
+    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+           (cp >= '0' && cp <= '9') || cp == '_' || cp >= 128;
+}
+static bool rx_is_digit_cp(int32_t cp) { return cp >= '0' && cp <= '9'; }
+static bool rx_is_space_cp(int32_t cp) { return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == '\f' || cp == '\v'; }
+
+/* Reads one class char; returns 1 + cp, 2 + flagkind (1 digit 2 word 3 space, negated variants 4/5/6), 0 on error/end. */
+static int rx_class_char(RxParser* parser, int32_t* out_cp, int* out_flag) {
+    if (parser->pos >= parser->patlen) return 0;
+    int32_t c = parser->pat[parser->pos++];
+    if (c != '\\') { *out_cp = c; return 1; }
+    if (parser->pos >= parser->patlen) return 0;
+    int32_t e = parser->pat[parser->pos++];
+    switch (e) {
+        case 'd': *out_flag = 1; return 2;
+        case 'w': *out_flag = 2; return 2;
+        case 's': *out_flag = 3; return 2;
+        case 'D': *out_flag = 4; return 2;
+        case 'W': *out_flag = 5; return 2;
+        case 'S': *out_flag = 6; return 2;
+        case 'n': *out_cp = '\n'; return 1;
+        case 't': *out_cp = '\t'; return 1;
+        case 'r': *out_cp = '\r'; return 1;
+        default: *out_cp = e; return 1;
+    }
+}
+
+static RxNode* rx_parse_class(RxParser* parser) {
+    /* '[' already consumed */
+    RxNode* node = rx_new_node(RXN_CLASS);
+    if (node->cls.negated) {}
+    if (parser->pos < parser->patlen && parser->pat[parser->pos] == '^') {
+        node->cls.negated = true;
+        parser->pos++;
+    }
+    bool first = true;
+    if (parser->pos < parser->patlen && parser->pat[parser->pos] == ']') {
+        rx_class_add_range(&node->cls, ']', ']');
+        parser->pos++;
+        first = false;
+    }
+    while (parser->pos < parser->patlen) {
+        if (parser->pat[parser->pos] == ']' && !first) {
+            parser->pos++;
+            return node;
+        }
+        first = false;
+        int32_t lo;
+        int flag;
+        int kind = rx_class_char(parser, &lo, &flag);
+        if (kind == 0) break;
+        if (kind == 2) {
+            if (flag == 1) node->cls.has_digit = true;
+            else if (flag == 2) node->cls.has_word = true;
+            else if (flag == 3) node->cls.has_space = true;
+            else if (flag == 4) node->cls.has_nondigit = true;
+            else if (flag == 5) node->cls.has_nword = true;
+            else if (flag == 6) node->cls.has_nspace = true;
+            continue;
+        }
+        if (parser->pos < parser->patlen && parser->pat[parser->pos] == '-' &&
+            parser->pos + 1 < parser->patlen && parser->pat[parser->pos + 1] != ']') {
+            parser->pos++; /* '-' */
+            int32_t hi;
+            int hflag;
+            int hkind = rx_class_char(parser, &hi, &hflag);
+            if (hkind == 0) break;
+            if (hkind == 2) {
+                snprintf(parser->err, sizeof(parser->err), "invalid character range");
+                rx_free_tree(node);
+                return NULL;
+            }
+            if (hi < lo) {
+                snprintf(parser->err, sizeof(parser->err), "invalid character range (start > end)");
+                rx_free_tree(node);
+                return NULL;
+            }
+            rx_class_add_range(&node->cls, lo, hi);
+        } else {
+            rx_class_add_range(&node->cls, lo, lo);
+        }
+    }
+    snprintf(parser->err, sizeof(parser->err), "unterminated character class");
+    rx_free_tree(node);
+    return NULL;
+}
+
+static RxNode* rx_parse_atom(RxParser* parser) {
+    if (parser->pos >= parser->patlen) return NULL;
+    int32_t c = parser->pat[parser->pos];
+    if (c == '(') {
+        parser->pos++;
+        bool capture = true;
+        if (parser->pos + 1 < parser->patlen && parser->pat[parser->pos] == '?' && parser->pat[parser->pos + 1] == ':') {
+            capture = false;
+            parser->pos += 2;
+        }
+        int group_idx = 0;
+        if (capture) {
+            if (++parser->ngroups > 16) {
+                snprintf(parser->err, sizeof(parser->err), "too many capture groups (max 16)");
+                return NULL;
+            }
+            group_idx = parser->ngroups;
+        }
+        RxNode* inner = rx_parse_alt(parser);
+        if (inner == NULL) return NULL;
+        if (parser->pos >= parser->patlen || parser->pat[parser->pos] != ')') {
+            snprintf(parser->err, sizeof(parser->err), "unclosed group");
+            rx_free_tree(inner);
+            return NULL;
+        }
+        parser->pos++;
+        RxNode* node = rx_new_node(RXN_GROUP);
+        node->child = inner;
+        node->group_idx = group_idx;
+        return node;
+    }
+    if (c == '[') {
+        parser->pos++;
+        return rx_parse_class(parser);
+    }
+    if (c == '.') { parser->pos++; return rx_new_node(RXN_ANY); }
+    if (c == '^') { parser->pos++; return rx_new_node(RXN_ASTART); }
+    if (c == '$') { parser->pos++; return rx_new_node(RXN_AEND); }
+    if (c == '\\') {
+        parser->pos++;
+        if (parser->pos >= parser->patlen) {
+            snprintf(parser->err, sizeof(parser->err), "trailing backslash");
+            return NULL;
+        }
+        int32_t e = parser->pat[parser->pos++];
+        RxNode* node;
+        switch (e) {
+            case 'd': case 'w': case 's': case 'D': case 'W': case 'S': {
+                node = rx_new_node(RXN_CLASS);
+                if (e == 'd') node->cls.has_digit = true;
+                else if (e == 'w') node->cls.has_word = true;
+                else if (e == 's') node->cls.has_space = true;
+                else if (e == 'D') node->cls.has_nondigit = true;
+                else if (e == 'W') node->cls.has_nword = true;
+                else node->cls.has_nspace = true;
+                return node;
+            }
+            case 'b': return rx_new_node(RXN_WB);
+            case 'B': return rx_new_node(RXN_NWB);
+            case 'n': e = '\n'; break;
+            case 't': e = '\t'; break;
+            case 'r': e = '\r'; break;
+            case 'f': e = '\f'; break;
+            case 'v': e = '\v'; break;
+            default: break;
+        }
+        node = rx_new_node(RXN_CHAR);
+        node->ch = e;
+        return node;
+    }
+    parser->pos++;
+    RxNode* node = rx_new_node(RXN_CHAR);
+    node->ch = c;
+    return node;
+}
+
+static bool rx_try_parse_brace_quantifier(RxParser* parser, int* min_out, int* max_out, int* consumed) {
+    /* At '{'. Recognize {n} {n,} {n,m} with values <= 1000; else not a quantifier. */
+    int i = parser->pos + 1;
+    long n = 0;
+    bool any_digit = false;
+    while (i < parser->patlen && parser->pat[i] >= '0' && parser->pat[i] <= '9') {
+        n = n * 10 + (parser->pat[i] - '0');
+        if (n > 1000) return false;
+        any_digit = true;
+        i++;
+    }
+    if (!any_digit) return false;
+    if (i < parser->patlen && parser->pat[i] == '}') {
+        *min_out = (int)n; *max_out = (int)n; *consumed = (i + 1) - parser->pos;
+        return true;
+    }
+    if (i < parser->patlen && parser->pat[i] == ',') {
+        i++;
+        bool any2 = false;
+        long m = 0;
+        while (i < parser->patlen && parser->pat[i] >= '0' && parser->pat[i] <= '9') {
+            m = m * 10 + (parser->pat[i] - '0');
+            if (m > 1000) return false;
+            any2 = true;
+            i++;
+        }
+        if (i < parser->patlen && parser->pat[i] == '}') {
+            *min_out = (int)n;
+            *max_out = any2 ? (int)m : -1;
+            if (any2 && m < n) {
+                snprintf(parser->err, sizeof(parser->err), "invalid quantifier range {%ld,%ld}", n, m);
+                return false;
+            }
+            *consumed = (i + 1) - parser->pos;
+            return true;
+        }
+    }
+    return false;
+}
+
+static RxNode* rx_parse_repeat(RxParser* parser) {
+    RxNode* atom = rx_parse_atom(parser);
+    if (atom == NULL) return NULL;
+    for (;;) {
+        if (parser->pos >= parser->patlen) break;
+        int32_t c = parser->pat[parser->pos];
+        int min_rep, max_rep;
+        if (c == '*') { min_rep = 0; max_rep = -1; parser->pos++; }
+        else if (c == '+') { min_rep = 1; max_rep = -1; parser->pos++; }
+        else if (c == '?') { min_rep = 0; max_rep = 1; parser->pos++; }
+        else if (c == '{') {
+            int consumed;
+            if (!rx_try_parse_brace_quantifier(parser, &min_rep, &max_rep, &consumed)) {
+                if (parser->err[0] != '\0') { rx_free_tree(atom); return NULL; }
+                break;
+            }
+            parser->pos += consumed;
+        } else break;
+        RxNode* rep = rx_new_node(RXN_REPEAT);
+        rep->child = atom;
+        rep->min_rep = min_rep;
+        rep->max_rep = max_rep;
+        atom = rep;
+    }
+    return atom;
+}
+
+static RxNode* rx_parse_concat(RxParser* parser) {
+    RxNode* node = rx_new_node(RXN_CONCAT);
+    while (parser->pos < parser->patlen) {
+        int32_t c = parser->pat[parser->pos];
+        if (c == '|' || c == ')') break;
+        RxNode* child = rx_parse_repeat(parser);
+        if (child == NULL) { rx_free_tree(node); return NULL; }
+        rx_add_child(node, child);
+    }
+    return node;
+}
+
+static RxNode* rx_parse_alt(RxParser* parser) {
+    RxNode* first = rx_parse_concat(parser);
+    if (first == NULL) return NULL;
+    if (parser->pos >= parser->patlen || parser->pat[parser->pos] != '|') return first;
+    RxNode* node = rx_new_node(RXN_ALT);
+    rx_add_child(node, first);
+    while (parser->pos < parser->patlen && parser->pat[parser->pos] == '|') {
+        parser->pos++;
+        RxNode* alt = rx_parse_concat(parser);
+        if (alt == NULL) { rx_free_tree(node); return NULL; }
+        rx_add_child(node, alt);
+    }
+    return node;
+}
+
+typedef enum { RXI_CHAR, RXI_ANY, RXI_CLASS, RXI_SPLIT, RXI_JMP, RXI_SAVE, RXI_ASTART, RXI_AEND, RXI_WB, RXI_NWB, RXI_MATCH } RxInstType;
+typedef struct {
+    RxInstType type;
+    int32_t ch;
+    RxClass cls;
+    int x, y;
+    int slot;
+} RxInst;
+
+typedef struct {
+    RxInst* code;
+    int count, capacity;
+    int ngroups;
+    bool case_i;
+    char err[160];
+} RxProg;
+
+static int rx_emit(RxProg* prog, RxInst inst) {
+    if (prog->count == prog->capacity) {
+        prog->capacity = prog->capacity < 16 ? 16 : prog->capacity * 2;
+        prog->code = (RxInst*)realloc(prog->code, sizeof(RxInst) * (size_t)prog->capacity);
+    }
+    prog->code[prog->count] = inst;
+    return prog->count++;
+}
+
+static bool rx_compile_node(RxProg* prog, RxNode* node) {
+    RxInst inst;
+    switch (node->type) {
+        case RXN_CHAR:
+            memset(&inst, 0, sizeof(inst)); inst.type = RXI_CHAR; inst.ch = node->ch;
+            rx_emit(prog, inst);
+            return true;
+        case RXN_ANY:
+            memset(&inst, 0, sizeof(inst)); inst.type = RXI_ANY;
+            rx_emit(prog, inst);
+            return true;
+        case RXN_CLASS: {
+            memset(&inst, 0, sizeof(inst)); inst.type = RXI_CLASS;
+            inst.cls = node->cls;
+            if (node->cls.range_count > 0) {
+                inst.cls.ranges = (RxRange*)malloc(sizeof(RxRange) * (size_t)node->cls.range_count);
+                memcpy(inst.cls.ranges, node->cls.ranges, sizeof(RxRange) * (size_t)node->cls.range_count);
+            }
+            rx_emit(prog, inst);
+            return true;
+        }
+        case RXN_ASTART:
+            memset(&inst, 0, sizeof(inst)); inst.type = RXI_ASTART; rx_emit(prog, inst); return true;
+        case RXN_AEND:
+            memset(&inst, 0, sizeof(inst)); inst.type = RXI_AEND; rx_emit(prog, inst); return true;
+        case RXN_WB:
+            memset(&inst, 0, sizeof(inst)); inst.type = RXI_WB; rx_emit(prog, inst); return true;
+        case RXN_NWB:
+            memset(&inst, 0, sizeof(inst)); inst.type = RXI_NWB; rx_emit(prog, inst); return true;
+        case RXN_GROUP:
+            if (node->group_idx > 0) {
+                memset(&inst, 0, sizeof(inst)); inst.type = RXI_SAVE; inst.slot = node->group_idx * 2;
+                rx_emit(prog, inst);
+            }
+            if (!rx_compile_node(prog, node->child)) return false;
+            if (node->group_idx > 0) {
+                memset(&inst, 0, sizeof(inst)); inst.type = RXI_SAVE; inst.slot = node->group_idx * 2 + 1;
+                rx_emit(prog, inst);
+            }
+            return true;
+        case RXN_CONCAT:
+            for (int i = 0; i < node->child_count; i++) {
+                if (!rx_compile_node(prog, node->children[i])) return false;
+            }
+            return true;
+        case RXN_ALT: {
+            int jmp_count = 0;
+            int jmp_cap = 0;
+            int* jmps = NULL;
+            for (int i = 0; i < node->child_count; i++) {
+                if (i < node->child_count - 1) {
+                    memset(&inst, 0, sizeof(inst)); inst.type = RXI_SPLIT; inst.x = prog->count + 1; inst.y = -1;
+                    int split_idx = rx_emit(prog, inst);
+                    if (!rx_compile_node(prog, node->children[i])) { free(jmps); return false; }
+                    memset(&inst, 0, sizeof(inst)); inst.type = RXI_JMP; inst.x = -1;
+                    int jmp_idx = rx_emit(prog, inst);
+                    if (jmp_count == jmp_cap) { jmp_cap = jmp_cap < 4 ? 4 : jmp_cap * 2; jmps = (int*)realloc(jmps, sizeof(int) * (size_t)jmp_cap); }
+                    jmps[jmp_count++] = jmp_idx;
+                    prog->code[split_idx].y = prog->count;
+                } else {
+                    if (!rx_compile_node(prog, node->children[i])) { free(jmps); return false; }
+                }
+            }
+            for (int i = 0; i < jmp_count; i++) prog->code[jmps[i]].x = prog->count;
+            free(jmps);
+            return true;
+        }
+        case RXN_REPEAT: {
+            if (node->max_rep == 0) return true;
+            for (int i = 0; i < node->min_rep; i++) {
+                if (!rx_compile_node(prog, node->child)) return false;
+            }
+            if (node->max_rep < 0) {
+                int loop_start = prog->count;
+                memset(&inst, 0, sizeof(inst)); inst.type = RXI_SPLIT; inst.x = loop_start + 1; inst.y = -1;
+                int split_idx = rx_emit(prog, inst);
+                if (!rx_compile_node(prog, node->child)) return false;
+                memset(&inst, 0, sizeof(inst)); inst.type = RXI_JMP; inst.x = loop_start;
+                rx_emit(prog, inst);
+                prog->code[split_idx].y = prog->count;
+                return true;
+            }
+            int extra = node->max_rep - node->min_rep;
+            int* splits = NULL;
+            int split_count = 0, split_cap = 0;
+            for (int i = 0; i < extra; i++) {
+                memset(&inst, 0, sizeof(inst)); inst.type = RXI_SPLIT; inst.x = prog->count + 1; inst.y = -1;
+                int split_idx = rx_emit(prog, inst);
+                if (split_count == split_cap) { split_cap = split_cap < 4 ? 4 : split_cap * 2; splits = (int*)realloc(splits, sizeof(int) * (size_t)split_cap); }
+                splits[split_count++] = split_idx;
+                if (!rx_compile_node(prog, node->child)) { free(splits); return false; }
+            }
+            for (int i = 0; i < split_count; i++) prog->code[splits[i]].y = prog->count;
+            free(splits);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void rx_free_prog(RxProg* prog) {
+    for (int i = 0; i < prog->count; i++) {
+        if (prog->code[i].type == RXI_CLASS) free(prog->code[i].cls.ranges);
+    }
+    free(prog->code);
+    prog->code = NULL;
+    prog->count = prog->capacity = 0;
+}
+
+static int32_t* jts_decode_utf8_cps(const char* s, int len, int* out_len) {
+    int32_t* cps = (int32_t*)malloc(sizeof(int32_t) * (size_t)(len + 1));
+    int count = 0;
+    for (int i = 0; i < len; ) {
+        int clen;
+        int cp = jts_utf8_decode(s, len, i, &clen);
+        if (clen <= 0) clen = 1;
+        if (cp < 0) cp = (unsigned char)s[i];
+        cps[count++] = cp;
+        i += clen;
+    }
+    *out_len = count;
+    return cps;
+}
+
+static bool jts_regex_compile(const char* pattern, int pat_len, bool case_i, RxProg* prog) {
+    memset(prog, 0, sizeof(*prog));
+    prog->case_i = case_i;
+    int pat_cps_len = 0;
+    int32_t* pat_cps = jts_decode_utf8_cps(pattern, pat_len, &pat_cps_len);
+    RxParser parser;
+    memset(&parser, 0, sizeof(parser));
+    parser.pat = pat_cps;
+    parser.patlen = pat_cps_len;
+    parser.case_i = case_i;
+    RxNode* root = rx_parse_alt(&parser);
+    if (root == NULL) {
+        snprintf(prog->err, sizeof(prog->err), "%s", parser.err[0] ? parser.err : "invalid pattern");
+        free(pat_cps);
+        return false;
+    }
+    if (parser.pos < parser.patlen) {
+        snprintf(prog->err, sizeof(prog->err), "unmatched ')'");
+        rx_free_tree(root);
+        free(pat_cps);
+        return false;
+    }
+    prog->ngroups = parser.ngroups;
+    RxInst inst;
+    memset(&inst, 0, sizeof(inst)); inst.type = RXI_SAVE; inst.slot = 0; rx_emit(prog, inst);
+    bool ok = rx_compile_node(prog, root);
+    memset(&inst, 0, sizeof(inst)); inst.type = RXI_SAVE; inst.slot = 1; rx_emit(prog, inst);
+    memset(&inst, 0, sizeof(inst)); inst.type = RXI_MATCH; rx_emit(prog, inst);
+    rx_free_tree(root);
+    free(pat_cps);
+    if (!ok) {
+        snprintf(prog->err, sizeof(prog->err), "failed to compile pattern");
+        rx_free_prog(prog);
+        return false;
+    }
+    return true;
+}
+
+typedef struct {
+    RxProg* prog;
+    const int32_t* text;
+    int textlen;
+    bool full;
+    long steps;
+    bool overflow;
+    int match_end;
+} RxVM;
+
+static bool rx_char_eq(int32_t a, int32_t b, bool case_i) {
+    if (case_i) return cp_to_lower(a) == cp_to_lower(b);
+    return a == b;
+}
+
+static bool rx_class_match(RxClass* cls, int32_t cp, bool case_i) {
+    bool matched = false;
+    for (int variant = 0; variant < 2 && !matched; variant++) {
+        int32_t v = cp;
+        if (variant == 1) {
+            if (!case_i) break;
+            v = cp_to_lower(cp);
+            if (v == cp) { v = cp_to_upper(cp); if (v == cp) break; }
+        }
+        for (int i = 0; i < cls->range_count; i++) {
+            if (v >= cls->ranges[i].lo && v <= cls->ranges[i].hi) { matched = true; break; }
+        }
+        if (!matched) {
+            if (cls->has_digit && rx_is_digit_cp(v)) matched = true;
+            else if (cls->has_nondigit && !rx_is_digit_cp(v)) matched = true;
+            else if (cls->has_word && rx_is_word_cp(v)) matched = true;
+            else if (cls->has_nword && !rx_is_word_cp(v)) matched = true;
+            else if (cls->has_space && rx_is_space_cp(v)) matched = true;
+            else if (cls->has_nspace && !rx_is_space_cp(v)) matched = true;
+        }
+    }
+    return cls->negated ? !matched : matched;
+}
+
+static bool rx_vm_run(RxVM* vm, int pc, int pos, int* caps) {
+    for (;;) {
+        if (++vm->steps > 4000000) { vm->overflow = true; return false; }
+        RxInst* inst = &vm->prog->code[pc];
+        switch (inst->type) {
+            case RXI_CHAR:
+                if (pos < vm->textlen && rx_char_eq(inst->ch, vm->text[pos], vm->prog->case_i)) { pos++; pc++; continue; }
+                return false;
+            case RXI_ANY:
+                if (pos < vm->textlen && vm->text[pos] != '\n') { pos++; pc++; continue; }
+                return false;
+            case RXI_CLASS:
+                if (pos < vm->textlen && rx_class_match(&inst->cls, vm->text[pos], vm->prog->case_i)) { pos++; pc++; continue; }
+                return false;
+            case RXI_SAVE: {
+                int old = caps[inst->slot];
+                caps[inst->slot] = pos;
+                if (rx_vm_run(vm, pc + 1, pos, caps)) return true;
+                caps[inst->slot] = old;
+                return false;
+            }
+            case RXI_SPLIT: {
+                int saved[34];
+                int nslots = 2 * (vm->prog->ngroups + 1);
+                memcpy(saved, caps, sizeof(int) * (size_t)nslots);
+                if (rx_vm_run(vm, inst->x, pos, caps)) return true;
+                memcpy(caps, saved, sizeof(int) * (size_t)nslots);
+                return rx_vm_run(vm, inst->y, pos, caps);
+            }
+            case RXI_JMP:
+                pc = inst->x;
+                continue;
+            case RXI_ASTART:
+                if (pos == 0) { pc++; continue; }
+                return false;
+            case RXI_AEND:
+                if (pos == vm->textlen) { pc++; continue; }
+                return false;
+            case RXI_WB: {
+                bool lw = pos > 0 && rx_is_word_cp(vm->text[pos - 1]);
+                bool rw = pos < vm->textlen && rx_is_word_cp(vm->text[pos]);
+                if (lw != rw) { pc++; continue; }
+                return false;
+            }
+            case RXI_NWB: {
+                bool lw = pos > 0 && rx_is_word_cp(vm->text[pos - 1]);
+                bool rw = pos < vm->textlen && rx_is_word_cp(vm->text[pos]);
+                if (lw == rw) { pc++; continue; }
+                return false;
+            }
+            case RXI_MATCH:
+                if (vm->full && pos != vm->textlen) return false;
+                vm->match_end = pos;
+                return true;
+        }
+    }
+}
+
+static bool jts_regex_search(RxProg* prog, const int32_t* text, int textlen, int start_pos,
+                             bool full, int* caps, int* match_start, int* match_end, bool* overflow_out) {
+    RxVM vm;
+    memset(&vm, 0, sizeof(vm));
+    vm.prog = prog;
+    vm.text = text;
+    vm.textlen = textlen;
+    vm.full = full;
+    int nslots = 2 * (prog->ngroups + 1);
+    int limit = full ? 0 : textlen;
+    for (int start = start_pos; start <= limit; start++) {
+        for (int i = 0; i < nslots; i++) caps[i] = -1;
+        vm.steps = 0;
+        vm.overflow = false;
+        vm.match_end = -1;
+        if (rx_vm_run(&vm, 0, start, caps)) {
+            *match_start = caps[0];
+            *match_end = caps[1];
+            *overflow_out = false;
+            return true;
+        }
+        if (vm.overflow) {
+            *overflow_out = true;
+            return false;
+        }
+    }
+    *overflow_out = false;
+    return false;
+}
+
+static bool jts_regex_parse_flags(Value flag_arg, bool* case_i_out, const char* fname) {
+    *case_i_out = false;
+    if (IS_VOID(flag_arg)) return true;
+    if (!IS_STRING(flag_arg)) {
+        native_set_last_error("%s(): flags must be a string", fname);
+        fprintf(stderr, "JTS GO: %s(): flags must be a string\n", fname);
+        return false;
+    }
+    const char* flags = AS_CSTRING(flag_arg);
+    for (int i = 0; flags[i] != '\0'; i++) {
+        if (flags[i] == 'i') *case_i_out = true;
+        else {
+            native_set_last_error("%s(): unknown flag '%c'", fname, flags[i]);
+            fprintf(stderr, "JTS GO: %s(): unknown flag '%c'\n", fname, flags[i]);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool jts_regex_begin(const char* fname, Value pattern_val, Value text_val, Value flags_val,
+                            RxProg* prog, int32_t** text_cps_out, int* text_len_out,
+                            const char** text_chars_out, int* text_bytes_out) {
+    *text_cps_out = NULL;
+    if (!IS_STRING(pattern_val) || !IS_STRING(text_val)) {
+        native_set_last_error("%s(): text and pattern must be strings", fname);
+        fprintf(stderr, "JTS GO: %s(): text and pattern must be strings\n", fname);
+        return false;
+    }
+    bool case_i = false;
+    if (!jts_regex_parse_flags(flags_val, &case_i, fname)) return false;
+    ObjString* pat_str = AS_STRING(pattern_val);
+    if (!jts_regex_compile(pat_str->chars, pat_str->length, case_i, prog)) {
+        native_set_last_error("%s(): invalid regex: %s", fname, prog->err);
+        fprintf(stderr, "JTS GO: %s(): invalid regex: %s\n", fname, prog->err);
+        return false;
+    }
+    ObjString* text_str = AS_STRING(text_val);
+    *text_chars_out = text_str->chars;
+    *text_bytes_out = text_str->length;
+    *text_cps_out = jts_decode_utf8_cps(text_str->chars, text_str->length, text_len_out);
+    return true;
+}
+
+static void jts_regex_cleanup(RxProg* prog, int32_t* text_cps) {
+    rx_free_prog(prog);
+    free(text_cps);
+}
+
+static Value jts_regex_slice_string(const char* chars, int byte_len, int cp_start, int cp_end) {
+    int bs = jts_utf8_offset(chars, byte_len, cp_start);
+    int be = jts_utf8_offset(chars, byte_len, cp_end);
+    if (bs < 0) bs = 0;
+    if (be < 0) be = byte_len;
+    return OBJ_VAL(copy_string(chars + bs, be - bs));
+}
+
+static bool jts_regex_step_error(const char* fname) {
+    native_set_last_error("%s(): regex step limit exceeded", fname);
+    fprintf(stderr, "JTS GO: %s(): regex step limit exceeded\n", fname);
+    return false;
+}
+
+static bool native_regex_search(int arg_count, Value* args, Value* result) {
+    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_search() expects (pattern, text[, flags])\n"); return false; }
+    RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
+    Value flags = arg_count == 3 ? args[2] : VOID_VAL;
+    if (!jts_regex_begin("regex_search", args[0], args[1], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    int caps[34]; int ms, me; bool overflow;
+    bool found = jts_regex_search(&prog, text_cps, text_len, 0, false, caps, &ms, &me, &overflow);
+    jts_regex_cleanup(&prog, text_cps);
+    if (overflow) return jts_regex_step_error("regex_search");
+    *result = BOOL_VAL(found);
+    return true;
+}
+
+static bool native_regex_match(int arg_count, Value* args, Value* result) {
+    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_match() expects (pattern, text[, flags])\n"); return false; }
+    RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
+    Value flags = arg_count == 3 ? args[2] : VOID_VAL;
+    if (!jts_regex_begin("regex_match", args[0], args[1], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    int caps[34]; int ms, me; bool overflow;
+    bool found = jts_regex_search(&prog, text_cps, text_len, 0, true, caps, &ms, &me, &overflow);
+    jts_regex_cleanup(&prog, text_cps);
+    if (overflow) return jts_regex_step_error("regex_match");
+    *result = BOOL_VAL(found);
+    return true;
+}
+
+static bool native_regex_find(int arg_count, Value* args, Value* result) {
+    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_find() expects (pattern, text[, flags])\n"); return false; }
+    RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
+    Value flags = arg_count == 3 ? args[2] : VOID_VAL;
+    if (!jts_regex_begin("regex_find", args[0], args[1], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    int caps[34]; int ms, me; bool overflow;
+    bool found = jts_regex_search(&prog, text_cps, text_len, 0, false, caps, &ms, &me, &overflow);
+    if (overflow) { jts_regex_cleanup(&prog, text_cps); return jts_regex_step_error("regex_find"); }
+    *result = found ? jts_regex_slice_string(text_chars, text_bytes, ms, me) : VOID_VAL;
+    jts_regex_cleanup(&prog, text_cps);
+    return true;
+}
+
+static bool native_regex_find_all(int arg_count, Value* args, Value* result) {
+    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_find_all() expects (pattern, text[, flags])\n"); return false; }
+    RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
+    Value flags = arg_count == 3 ? args[2] : VOID_VAL;
+    if (!jts_regex_begin("regex_find_all", args[0], args[1], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    ObjList* list = new_list();
+    int pos = 0;
+    while (pos <= text_len) {
+        int caps[34]; int ms, me; bool overflow;
+        bool found = jts_regex_search(&prog, text_cps, text_len, pos, false, caps, &ms, &me, &overflow);
+        if (overflow) { jts_regex_cleanup(&prog, text_cps); return jts_regex_step_error("regex_find_all"); }
+        if (!found) break;
+        list_append(list, jts_regex_slice_string(text_chars, text_bytes, ms, me));
+        pos = me > ms ? me : me + 1;
+        if (me == ms && ms >= text_len) break;
+    }
+    jts_regex_cleanup(&prog, text_cps);
+    *result = OBJ_VAL(list);
+    return true;
+}
+
+static bool native_regex_replace(int arg_count, Value* args, Value* result) {
+    if (arg_count < 3 || arg_count > 4 || !IS_STRING(args[2])) { fprintf(stderr, "JTS GO: regex_replace() expects (text, pattern, replacement[, flags])\n"); return false; }
+    RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
+    Value flags = arg_count == 4 ? args[3] : VOID_VAL;
+    if (!jts_regex_begin("regex_replace", args[1], args[0], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    ObjString* repl_str = AS_STRING(args[2]);
+    size_t cap = (size_t)text_bytes + (size_t)repl_str->length + 16;
+    char* out = (char*)malloc(cap);
+    size_t out_len = 0;
+    int pos = 0;
+    int last_copied = 0;
+    bool failed = false;
+    while (pos <= text_len) {
+        int caps[34]; int ms, me; bool overflow;
+        bool found = jts_regex_search(&prog, text_cps, text_len, pos, false, caps, &ms, &me, &overflow);
+        if (overflow) { failed = true; break; }
+        if (!found) break;
+        int seg_bs = jts_utf8_offset(text_chars, text_bytes, last_copied);
+        int seg_be = jts_utf8_offset(text_chars, text_bytes, ms);
+        if (seg_bs < 0) seg_bs = 0;
+        if (seg_be < 0) seg_be = text_bytes;
+        if (seg_be > seg_bs) {
+            if (out_len + (size_t)(seg_be - seg_bs) + 1 > cap) { cap = (out_len + (size_t)(seg_be - seg_bs)) * 2 + 16; out = (char*)realloc(out, cap); }
+            memcpy(out + out_len, text_chars + seg_bs, (size_t)(seg_be - seg_bs));
+            out_len += (size_t)(seg_be - seg_bs);
+        }
+        for (int ri = 0; ri < repl_str->length; ri++) {
+            char rc = repl_str->chars[ri];
+            if (rc == '$' && ri + 1 < repl_str->length && repl_str->chars[ri + 1] >= '0' && repl_str->chars[ri + 1] <= '9') {
+                int g = repl_str->chars[ri + 1] - '0';
+                ri++;
+                if (g == 0 || (g <= prog.ngroups && caps[g * 2] >= 0 && caps[g * 2 + 1] >= caps[g * 2])) {
+                    int gs = g == 0 ? ms : caps[g * 2];
+                    int ge = g == 0 ? me : caps[g * 2 + 1];
+                    int gbs = jts_utf8_offset(text_chars, text_bytes, gs);
+                    int gbe = jts_utf8_offset(text_chars, text_bytes, ge);
+                    if (gbs >= 0 && gbe >= gbs) {
+                        if (out_len + (size_t)(gbe - gbs) + 1 > cap) { cap = (out_len + (size_t)(gbe - gbs)) * 2 + 16; out = (char*)realloc(out, cap); }
+                        memcpy(out + out_len, text_chars + gbs, (size_t)(gbe - gbs));
+                        out_len += (size_t)(gbe - gbs);
+                    }
+                }
+            } else {
+                if (out_len + 2 > cap) { cap *= 2; out = (char*)realloc(out, cap); }
+                out[out_len++] = rc;
+            }
+        }
+        last_copied = me;
+        pos = me > ms ? me : me + 1;
+        if (me == ms && ms >= text_len) { last_copied = text_len; break; }
+    }
+    if (failed) {
+        free(out);
+        jts_regex_cleanup(&prog, text_cps);
+        return jts_regex_step_error("regex_replace");
+    }
+    {
+        int seg_bs = jts_utf8_offset(text_chars, text_bytes, last_copied);
+        if (seg_bs < 0) seg_bs = 0;
+        if (seg_bs < text_bytes) {
+            if (out_len + (size_t)(text_bytes - seg_bs) + 1 > cap) { cap = out_len + (size_t)(text_bytes - seg_bs) + 16; out = (char*)realloc(out, cap); }
+            memcpy(out + out_len, text_chars + seg_bs, (size_t)(text_bytes - seg_bs));
+            out_len += (size_t)(text_bytes - seg_bs);
+        }
+    }
+    jts_regex_cleanup(&prog, text_cps);
+    *result = OBJ_VAL(take_string(out, (int)out_len));
+    return true;
+}
+
+static bool native_regex_split(int arg_count, Value* args, Value* result) {
+    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_split() expects (text, pattern[, flags])\n"); return false; }
+    RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
+    Value flags = arg_count == 3 ? args[2] : VOID_VAL;
+    if (!jts_regex_begin("regex_split", args[1], args[0], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    ObjList* list = new_list();
+    int pos = 0;
+    int last = 0;
+    while (pos <= text_len) {
+        int caps[34]; int ms, me; bool overflow;
+        bool found = jts_regex_search(&prog, text_cps, text_len, pos, false, caps, &ms, &me, &overflow);
+        if (overflow) { jts_regex_cleanup(&prog, text_cps); return jts_regex_step_error("regex_split"); }
+        if (!found) break;
+        if (me == ms) {
+            pos = me + 1;
+            continue;
+        }
+        list_append(list, jts_regex_slice_string(text_chars, text_bytes, last, ms));
+        last = me;
+        pos = me;
+    }
+    list_append(list, jts_regex_slice_string(text_chars, text_bytes, last, text_len));
+    jts_regex_cleanup(&prog, text_cps);
+    *result = OBJ_VAL(list);
+    return true;
+}
+
+/* ---- List algorithm helpers (higher-order functions) ---- */
+static bool jts_is_truthy_value(Value v) {
+    if (IS_VOID(v)) return false;
+    if (IS_BOOL(v)) return AS_BOOL(v);
+    if (IS_NUMBER(v)) return AS_NUMBER(v) != 0;
+    if (IS_INT(v)) return AS_INT(v) != 0;
+    if (IS_STRING(v)) return AS_STRING(v)->length > 0;
+    if (IS_LIST(v)) return AS_LIST(v)->count > 0;
+    if (IS_SET(v)) return AS_SET(v)->count > 0;
+    if (IS_DICT(v)) return AS_DICT(v)->entries.live > 0;
+    return true;
+}
+
+static int jts_compare_values(Value a, Value b) {
+    if (IS_NUMERIC(a) && IS_NUMERIC(b)) {
+        long double da = (long double)AS_NUMERIC(a);
+        long double db = (long double)AS_NUMERIC(b);
+        if (da < db) return -1;
+        if (da > db) return 1;
+        return 0;
+    }
+    if (IS_STRING(a) && IS_STRING(b)) {
+        ObjString* sa = AS_STRING(a);
+        ObjString* sb = AS_STRING(b);
+        int minlen = sa->length < sb->length ? sa->length : sb->length;
+        int cmp = memcmp(sa->chars, sb->chars, (size_t)minlen);
+        if (cmp != 0) return cmp < 0 ? -1 : 1;
+        if (sa->length < sb->length) return -1;
+        if (sa->length > sb->length) return 1;
+        return 0;
+    }
+    if (IS_BOOL(a) && IS_BOOL(b)) {
+        int da = AS_BOOL(a) ? 1 : 0;
+        int db = AS_BOOL(b) ? 1 : 0;
+        return da < db ? -1 : (da > db ? 1 : 0);
+    }
+    return strcmp(jts_value_type_name(a), jts_value_type_name(b));
+}
+
+static bool jts_check_list_and_fn(Value list_val, Value fn_val, const char* fname, ObjList** list_out) {
+    if (!IS_LIST(list_val)) {
+        native_set_last_error("%s(): first argument must be a list", fname);
+        fprintf(stderr, "JTS GO: %s(): first argument must be a list\n", fname);
+        return false;
+    }
+    if (!IS_CLOSURE(fn_val) && !IS_FUNCTION(fn_val)) {
+        native_set_last_error("%s(): expected a function argument", fname);
+        fprintf(stderr, "JTS GO: %s(): expected a function argument\n", fname);
+        return false;
+    }
+    *list_out = AS_LIST(list_val);
+    return true;
+}
+
+static bool jts_call_predicate(Value fn, Value arg, bool* out) {
+    Value res;
+    if (!vm_invoke_with_args(fn, &arg, 1, &res)) return false;
+    *out = jts_is_truthy_value(res);
+    return true;
+}
+
+static bool native_map_list(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: map_list() expects (list, function)\n"); return false; }
+    ObjList* list;
+    if (!jts_check_list_and_fn(args[0], args[1], "map_list", &list)) return false;
+    ObjList* out = new_list();
+    for (int i = 0; i < list->count; i++) {
+        Value mapped;
+        if (!vm_invoke_with_args(args[1], &list->values[i], 1, &mapped)) return false;
+        list_append(out, mapped);
+    }
+    *result = OBJ_VAL(out);
+    return true;
+}
+
+static bool native_filter_list(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: filter_list() expects (list, function)\n"); return false; }
+    ObjList* list;
+    if (!jts_check_list_and_fn(args[0], args[1], "filter_list", &list)) return false;
+    ObjList* out = new_list();
+    for (int i = 0; i < list->count; i++) {
+        bool keep;
+        if (!jts_call_predicate(args[1], list->values[i], &keep)) return false;
+        if (keep) list_append(out, list->values[i]);
+    }
+    *result = OBJ_VAL(out);
+    return true;
+}
+
+static bool native_reduce_list(int arg_count, Value* args, Value* result) {
+    if (arg_count != 3) { fprintf(stderr, "JTS GO: reduce_list() expects (list, function, initial)\n"); return false; }
+    ObjList* list;
+    if (!jts_check_list_and_fn(args[0], args[1], "reduce_list", &list)) return false;
+    Value acc = args[2];
+    for (int i = 0; i < list->count; i++) {
+        Value call_args[2] = {acc, list->values[i]};
+        Value next;
+        if (!vm_invoke_with_args(args[1], call_args, 2, &next)) return false;
+        acc = next;
+    }
+    *result = acc;
+    return true;
+}
+
+static bool native_sort_by(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: sort_by() expects (list, key function)\n"); return false; }
+    ObjList* list;
+    if (!jts_check_list_and_fn(args[0], args[1], "sort_by", &list)) return false;
+    int n = list->count;
+    Value* keys = NULL;
+    int* order = NULL;
+    if (n > 0) {
+        keys = (Value*)malloc(sizeof(Value) * (size_t)n);
+        order = (int*)malloc(sizeof(int) * (size_t)n);
+        if (keys == NULL || order == NULL) { free(keys); free(order); return false; }
+        for (int i = 0; i < n; i++) {
+            order[i] = i;
+            if (!vm_invoke_with_args(args[1], &list->values[i], 1, &keys[i])) {
+                free(keys); free(order);
+                return false;
+            }
+        }
+        /* stable insertion sort on indices by key */
+        for (int i = 1; i < n; i++) {
+            int cur = order[i];
+            int j = i - 1;
+            while (j >= 0 && jts_compare_values(keys[order[j]], keys[cur]) > 0) {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = cur;
+        }
+    }
+    ObjList* out = new_list();
+    for (int i = 0; i < n; i++) list_append(out, list->values[order[i]]);
+    free(keys);
+    free(order);
+    *result = OBJ_VAL(out);
+    return true;
+}
+
+static bool jts_min_max_by(int arg_count, Value* args, Value* result, bool want_max, const char* fname) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: %s() expects (list, key function)\n", fname); return false; }
+    ObjList* list;
+    if (!jts_check_list_and_fn(args[0], args[1], fname, &list)) return false;
+    if (list->count == 0) {
+        native_set_last_error("%s(): empty list", fname);
+        fprintf(stderr, "JTS GO: %s(): empty list\n", fname);
+        return false;
+    }
+    int best = 0;
+    Value best_key;
+    if (!vm_invoke_with_args(args[1], &list->values[0], 1, &best_key)) return false;
+    for (int i = 1; i < list->count; i++) {
+        Value key;
+        if (!vm_invoke_with_args(args[1], &list->values[i], 1, &key)) return false;
+        int cmp = jts_compare_values(key, best_key);
+        if (want_max ? cmp > 0 : cmp < 0) {
+            best = i;
+            best_key = key;
+        }
+    }
+    *result = list->values[best];
+    return true;
+}
+
+static bool native_min_by(int arg_count, Value* args, Value* result) {
+    return jts_min_max_by(arg_count, args, result, false, "min_by");
+}
+
+static bool native_max_by(int arg_count, Value* args, Value* result) {
+    return jts_min_max_by(arg_count, args, result, true, "max_by");
+}
+
+static bool native_find_index(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: find_index() expects (list, function)\n"); return false; }
+    ObjList* list;
+    if (!jts_check_list_and_fn(args[0], args[1], "find_index", &list)) return false;
+    for (int i = 0; i < list->count; i++) {
+        bool found;
+        if (!jts_call_predicate(args[1], list->values[i], &found)) return false;
+        if (found) {
+            *result = NUMBER_VAL(i);
+            return true;
+        }
+    }
+    *result = NUMBER_VAL(-1);
+    return true;
+}
+
+static bool native_any_match(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: any_match() expects (list, function)\n"); return false; }
+    ObjList* list;
+    if (!jts_check_list_and_fn(args[0], args[1], "any_match", &list)) return false;
+    for (int i = 0; i < list->count; i++) {
+        bool found;
+        if (!jts_call_predicate(args[1], list->values[i], &found)) return false;
+        if (found) { *result = BOOL_VAL(true); return true; }
+    }
+    *result = BOOL_VAL(false);
+    return true;
+}
+
+static bool native_all_match(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: all_match() expects (list, function)\n"); return false; }
+    ObjList* list;
+    if (!jts_check_list_and_fn(args[0], args[1], "all_match", &list)) return false;
+    for (int i = 0; i < list->count; i++) {
+        bool ok;
+        if (!jts_call_predicate(args[1], list->values[i], &ok)) return false;
+        if (!ok) { *result = BOOL_VAL(false); return true; }
+    }
+    *result = BOOL_VAL(true);
+    return true;
+}
+
 typedef struct {
     const char* name;
     int arity;
@@ -4384,6 +5462,21 @@ static NativeDef native_functions[] = {
     {"typed_set", 1, native_typed_set},
     {"typed_set_add", 2, native_typed_set_add},
     {"typed_set_contains", 2, native_typed_set_contains},
+    {"regex_search", -1, native_regex_search},
+    {"regex_match", -1, native_regex_match},
+    {"regex_find", -1, native_regex_find},
+    {"regex_find_all", -1, native_regex_find_all},
+    {"regex_replace", -1, native_regex_replace},
+    {"regex_split", -1, native_regex_split},
+    {"map_list", 2, native_map_list},
+    {"filter_list", 2, native_filter_list},
+    {"reduce_list", 3, native_reduce_list},
+    {"sort_by", 2, native_sort_by},
+    {"min_by", 2, native_min_by},
+    {"max_by", 2, native_max_by},
+    {"find_index", 2, native_find_index},
+    {"any_match", 2, native_any_match},
+    {"all_match", 2, native_all_match},
     {NULL,     0, NULL}
 };
 
