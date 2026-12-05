@@ -322,6 +322,10 @@ static bool jts_find_method(ObjClass* klass, ObjString* name, Value* out, int* v
     if (table_get(&klass->methods, name, out)) { *vis_out = 0; return true; }
     if (name->length < 250) {
         char buf[256];
+        buf[0] = '\x04';
+        memcpy(buf + 1, name->chars, (size_t)name->length);
+        ObjString* vk = copy_string(buf, name->length + 1);
+        if (table_get(&klass->methods, vk, out)) { *vis_out = 0; return true; }
         buf[0] = '\x02';
         memcpy(buf + 1, name->chars, (size_t)name->length);
         ObjString* pk = copy_string(buf, name->length + 1);
@@ -2140,6 +2144,40 @@ static InterpretResult run_inner(void) {
             break;
         }
 
+        case OP_NAMESPACE: {
+            ObjString* name = READ_STRING();
+            ObjDict* dict = new_dict();
+            dict_set(dict, copy_string("\x1fns", 3), BOOL_VAL(true));
+            table_set(&vm.globals, name, OBJ_VAL(dict));
+            push(OBJ_VAL(dict));
+            break;
+        }
+
+        case OP_NAMESPACE_SET: {
+            ObjString* name = READ_STRING();
+            Value value = pop();
+            ObjDict* dict = AS_DICT(peek(0));
+            dict_set(dict, name, value);
+            pop();
+            break;
+        }
+
+        case OP_CHECK_OVERRIDE: {
+            ObjString* name = READ_STRING();
+            ObjClass* klass = AS_CLASS(peek(0));
+            bool found = false;
+            for (ObjClass* k = klass->superclass; k != NULL && !found; k = k->superclass) {
+                Value tmp;
+                int tmp_vis;
+                found = jts_find_method(k, name, &tmp, &tmp_vis);
+            }
+            if (!found) {
+                if (raise_error(&frame, "Method '%s' does not override any superclass method.", name->chars)) { break; }
+                return INTERPRET_RUNTIME_ERROR;
+            }
+            break;
+        }
+
         case OP_THROW: {
             Value error = pop();
             if (vm.handler_count > 0) {
@@ -2341,6 +2379,11 @@ static InterpretResult run_inner(void) {
             Value method_val;
             int vis = 0;
             if (!jts_find_method(instance->klass, method_name, &method_val, &vis)) {
+                if (method_name->length == 4 && memcmp(method_name->chars, "init", 4) == 0) {
+                    /* No init method: construction is a no-op, receiver stays as result. */
+                    vm.stack_top -= arg_count;
+                    break;
+                }
                 if (raise_error(&frame, "Undefined method '%s'.", method_name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             if (!jts_method_accessible(instance->klass, jts_context_class(frame), vis)) {

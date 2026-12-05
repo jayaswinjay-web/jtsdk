@@ -38,6 +38,7 @@ typedef struct {
 } ParseRule;
 
 static void expression(Compiler* compiler);
+static void lambda_expression_impl(Compiler* compiler, bool can_assign);
 static void statement(Compiler* compiler);
 static void declaration(Compiler* compiler);
 static void expression_statement(Compiler* compiler);
@@ -839,12 +840,23 @@ static void class_declaration(Compiler* compiler) {
             continue;
         }
         int visibility = 0;
-        if (compiler->current.type == TOKEN_IDENTIFIER &&
-            ((compiler->current.length == 7 && memcmp(compiler->current.start, "private", 7) == 0) ||
-             (compiler->current.length == 9 && memcmp(compiler->current.start, "protected", 9) == 0) ||
-             (compiler->current.length == 6 && memcmp(compiler->current.start, "public", 6) == 0))) {
-            if (compiler->current.length == 7) visibility = 1;
-            else if (compiler->current.length == 9) visibility = 2;
+        bool is_virtual = false;
+        bool is_override = false;
+        for (;;) {
+            if (compiler->current.type != TOKEN_IDENTIFIER) break;
+            if (compiler->current.length == 7 && memcmp(compiler->current.start, "private", 7) == 0) {
+                visibility = 1;
+            } else if (compiler->current.length == 9 && memcmp(compiler->current.start, "protected", 9) == 0) {
+                visibility = 2;
+            } else if (compiler->current.length == 6 && memcmp(compiler->current.start, "public", 6) == 0) {
+                visibility = 0;
+            } else if (compiler->current.length == 7 && memcmp(compiler->current.start, "virtual", 7) == 0) {
+                is_virtual = true;
+            } else if (compiler->current.length == 8 && memcmp(compiler->current.start, "override", 8) == 0) {
+                is_override = true;
+            } else {
+                break;
+            }
             advance(compiler);
         }
         if (compiler->current.type == TOKEN_FUNC) {
@@ -852,7 +864,7 @@ static void class_declaration(Compiler* compiler) {
             consume(compiler, TOKEN_IDENTIFIER, "Expect method name");
             Token method_name = compiler->previous;
             uint8_t method_constant;
-            if (visibility == 0) {
+            if (visibility == 0 && !is_virtual) {
                 method_constant = identifier_constant(compiler, &method_name);
             } else {
                 char mbuf[256];
@@ -860,7 +872,7 @@ static void class_declaration(Compiler* compiler) {
                     error(compiler, "Method name too long");
                     method_constant = identifier_constant(compiler, &method_name);
                 } else {
-                    mbuf[0] = visibility == 1 ? '\x02' : '\x03';
+                    mbuf[0] = visibility == 1 ? '\x02' : (visibility == 2 ? '\x03' : '\x04');
                     memcpy(mbuf + 1, method_name.start, (size_t)method_name.length);
                     method_constant = make_constant(compiler,
                         OBJ_VAL(copy_string(mbuf, method_name.length + 1)));
@@ -899,6 +911,10 @@ static void class_declaration(Compiler* compiler) {
 
             if (fn_compiler.had_error) return;
 
+            if (is_override) {
+                uint8_t override_name = identifier_constant(compiler, &method_name);
+                emit_bytes(compiler, OP_CHECK_OVERRIDE, override_name);
+            }
             uint8_t func_const = make_constant(compiler, OBJ_VAL(function));
             emit_bytes(compiler, OP_CONSTANT, func_const);
             emit_bytes(compiler, OP_METHOD, method_constant);
@@ -919,7 +935,7 @@ static void class_declaration(Compiler* compiler) {
 }
 
 static void return_statement(Compiler* compiler) {
-    if (compiler->function->name == NULL) {
+    if (compiler->function_type == TYPE_SCRIPT) {
         error(compiler, "Can't return from top-level code");
     }
     if (compiler->current.type != TOKEN_NEWLINE &&
@@ -945,7 +961,7 @@ static void return_statement(Compiler* compiler) {
 }
 
 static void yield_statement(Compiler* compiler) {
-    if (compiler->function->name == NULL) {
+    if (compiler->function_type == TYPE_SCRIPT) {
         error(compiler, "Can't yield from top-level code");
     }
     compiler->has_yield = true;
@@ -957,6 +973,41 @@ static void yield_statement(Compiler* compiler) {
         emit_byte(compiler, OP_VOID);
     }
     emit_byte(compiler, OP_YIELD);
+}
+
+static void namespace_statement(Compiler* compiler) {
+    consume(compiler, TOKEN_IDENTIFIER, "Expect namespace name");
+    Token ns_name = compiler->previous;
+    uint8_t ns_constant = identifier_constant(compiler, &ns_name);
+    emit_bytes(compiler, OP_NAMESPACE, ns_constant);
+
+    if (compiler->current.type == TOKEN_NEWLINE) advance(compiler);
+    if (compiler->current.type == TOKEN_INDENT) advance(compiler);
+
+    while (compiler->current.type != TOKEN_DEDENT &&
+           compiler->current.type != TOKEN_END &&
+           compiler->current.type != TOKEN_EOF) {
+        if (compiler->current.type == TOKEN_NEWLINE) {
+            advance(compiler);
+            continue;
+        }
+        if (compiler->current.type == TOKEN_FUNC) {
+            advance(compiler);
+            consume(compiler, TOKEN_IDENTIFIER, "Expect function name in namespace");
+            Token func_name = compiler->previous;
+            uint8_t fname_constant = identifier_constant(compiler, &func_name);
+            emit_bytes(compiler, OP_GET_GLOBAL, ns_constant);
+            lambda_expression_impl(compiler, false);
+            emit_bytes(compiler, OP_NAMESPACE_SET, fname_constant);
+        } else {
+            error(compiler, "Only function definitions are allowed inside a namespace");
+            advance(compiler);
+        }
+    }
+    match(compiler, TOKEN_DEDENT);
+    consume(compiler, TOKEN_END, "Expect 'end' after namespace body");
+    emit_byte(compiler, OP_POP);
+    match(compiler, TOKEN_NEWLINE);
 }
 
 static void statement(Compiler* compiler) {
@@ -1131,6 +1182,8 @@ static void statement(Compiler* compiler) {
     } else if (match(compiler, TOKEN_ASK)) {
         input_expression(compiler, false);
         emit_byte(compiler, OP_POP);
+    } else if (match(compiler, TOKEN_NAMESPACE)) {
+        namespace_statement(compiler);
     } else if (match(compiler, TOKEN_FUNC)) {
         func_definition(compiler);
     } else if (match(compiler, TOKEN_CLASS)) {
@@ -2404,6 +2457,7 @@ bool compile(const char* source, Chunk* chunk) {
     compiler.panic_mode = false;
     compiler.local_count = 0;
     compiler.scope_depth = 0;
+    compiler.function_type = TYPE_SCRIPT;
     compiler.has_superclass = false;
     compiler.superclass_name.start = NULL;
     compiler.superclass_name.length = 0;

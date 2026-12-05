@@ -209,6 +209,7 @@ static JtsTokenType identifier_type(Scanner* scanner) {
         case 'n':
             if (scanner->current - scanner->start > 1) {
                 switch (scanner->start[1]) {
+                    case 'a': return check_keyword(scanner, 2, 7, "mespace", TOKEN_NAMESPACE);
                     case 'e': return check_keyword(scanner, 2, 1, "w", TOKEN_NEW);
                     case 'o': return check_keyword(scanner, 2, 1, "t", TOKEN_NOT);
                     case 'u': return check_keyword(scanner, 2, 4, "mber", TOKEN_TO_NUM);

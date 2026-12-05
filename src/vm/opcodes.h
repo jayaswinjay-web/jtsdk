@@ -94,6 +94,9 @@ typedef enum {
     OP_SCOPE_EXIT_RUN,
     OP_DESTROY_LOCAL,
     OP_DESTROY_SLOT,
+    OP_NAMESPACE,
+    OP_NAMESPACE_SET,
+    OP_CHECK_OVERRIDE,
 } OpCode;
 
 #endif

@@ -138,6 +138,9 @@ int disassemble_instruction(Chunk* chunk, int offset) {
         case OP_SCOPE_EXIT_RUN: return simple_instruction("OP_SCOPE_EXIT_RUN", offset);
         case OP_DESTROY_LOCAL:  return simple_instruction("OP_DESTROY_LOCAL", offset);
         case OP_DESTROY_SLOT:   return byte_instruction("OP_DESTROY_SLOT", chunk, offset);
+        case OP_NAMESPACE:      return byte_instruction("OP_NAMESPACE", chunk, offset);
+        case OP_NAMESPACE_SET:  return byte_instruction("OP_NAMESPACE_SET", chunk, offset);
+        case OP_CHECK_OVERRIDE: return byte_instruction("OP_CHECK_OVERRIDE", chunk, offset);
         default:
             printf("Unknown opcode %d\n", instruction);
             return offset + 1;
