@@ -272,6 +272,8 @@ static bool raise_error(CallFrame** frame_ptr, const char* format, ...) {
         (*frame_ptr)->ip = handler.handler_ip;
         (*frame_ptr)->scope_depth = handler.saved_scope_depth;
         (*frame_ptr)->destroy_pending = false;
+        (*frame_ptr)->op_pending = false;
+        (*frame_ptr)->op_pending_invert = false;
         push(err);
         return true;
     }
@@ -358,6 +360,88 @@ bool jts_call_destroy_if_needed(Obj* obj) {
     Value out = VOID_VAL;
     vm_invoke_with_args(method, &self, 1, &out);
     return true;
+}
+
+static bool call(Value callee, int arg_count);
+static char last_call_error[1024];
+
+/* ---- Operator overloading dispatch ----
+   Binary: try left instance's left_name method with (left, right);
+   else right instance's right_name method with (right, left).
+   Returns 0=not handled, 1=call started (result pending on stack),
+   2=error raised and caught (jump to handler), -1=fatal uncaught. */
+static int jts_try_binary_op(CallFrame** frame_ptr, const char* left_name,
+                             const char* right_name, int pending_mode) {
+    CallFrame* frame = *frame_ptr;
+    Value right = peek(0);
+    Value left = peek(1);
+    Value method;
+    int vis = 0;
+    bool swapped = false;
+    bool found = false;
+    if (IS_INSTANCE(left) && left_name != NULL &&
+        jts_find_method(AS_INSTANCE(left)->klass, copy_string(left_name, (int)strlen(left_name)), &method, &vis) &&
+        jts_method_accessible(AS_INSTANCE(left)->klass, jts_context_class(frame), vis)) {
+        found = true;
+    } else if (right_name != NULL && IS_INSTANCE(right) &&
+        jts_find_method(AS_INSTANCE(right)->klass, copy_string(right_name, (int)strlen(right_name)), &method, &vis) &&
+        jts_method_accessible(AS_INSTANCE(right)->klass, jts_context_class(frame), vis)) {
+        found = true;
+        swapped = true;
+    }
+    if (!found) return 0;
+    Value first = swapped ? right : left;
+    Value second = swapped ? left : right;
+    pop();
+    pop();
+    push(method);
+    push(first);
+    push(second);
+    if (!call(method, 2)) {
+        if (raise_error(frame_ptr, "%s", last_call_error[0] ? last_call_error : "Call failed.")) return 2;
+        return -1;
+    }
+    frame->ip--;
+    frame->op_pending = true;
+    frame->op_pending_invert = (pending_mode == 2);
+    *frame_ptr = &vm.frames[vm.frame_count - 1];
+    return 1;
+}
+
+static int jts_try_unary_op(CallFrame** frame_ptr, const char* op_name) {
+    CallFrame* frame = *frame_ptr;
+    Value v = peek(0);
+    if (!IS_INSTANCE(v)) return 0;
+    Value method;
+    int vis = 0;
+    if (!jts_find_method(AS_INSTANCE(v)->klass, copy_string(op_name, (int)strlen(op_name)), &method, &vis) ||
+        !jts_method_accessible(AS_INSTANCE(v)->klass, jts_context_class(frame), vis)) {
+        return 0;
+    }
+    pop();
+    push(method);
+    push(v);
+    if (!call(method, 1)) {
+        if (raise_error(frame_ptr, "%s", last_call_error[0] ? last_call_error : "Call failed.")) return 2;
+        return -1;
+    }
+    frame->ip--;
+    frame->op_pending = true;
+    frame->op_pending_invert = false;
+    *frame_ptr = &vm.frames[vm.frame_count - 1];
+    return 1;
+}
+
+bool jts_instance_string_value(Value value, Value* out) {
+    if (!IS_INSTANCE(value)) return false;
+    ObjInstance* inst = AS_INSTANCE(value);
+    Value method;
+    int vis = 0;
+    if (!jts_find_method(inst->klass, copy_string("_str", 4), &method, &vis)) return false;
+    ObjClass* context = vm.frame_count > 0 ? jts_context_class(&vm.frames[vm.frame_count - 1]) : NULL;
+    if (!jts_method_accessible(inst->klass, context, vis)) return false;
+    Value self = value;
+    return vm_invoke_with_args(method, &self, 1, out);
 }
 
 static bool int64_add_overflow(int64_t a, int64_t b) {
@@ -503,6 +587,8 @@ static bool call(Value callee, int arg_count) {
     frame->pending_result = VOID_VAL;
     frame->has_pending_return = false;
     frame->destroy_pending = false;
+    frame->op_pending = false;
+    frame->op_pending_invert = false;
     return true;
 }
 
@@ -813,6 +899,8 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_ADD: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_binary_op(&frame, "_add", "_radd", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (IS_STRING(peek(0)) && IS_STRING(peek(1))) {
                 ObjString* b = AS_STRING(pop());
                 ObjString* a = AS_STRING(pop());
@@ -869,6 +957,8 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_SUBTRACT: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_binary_op(&frame, "_sub", "_rsub", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (IS_SET(peek(0)) || IS_SET(peek(1))) {
                 if (!IS_SET(peek(0)) || !IS_SET(peek(1))) {
                     if (raise_error(&frame, "Both operands must be sets for set difference.")) { break; } return INTERPRET_RUNTIME_ERROR;
@@ -898,6 +988,8 @@ static InterpretResult run_inner(void) {
             break;
         }
         case OP_MULTIPLY: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_binary_op(&frame, "_mul", "_rmul", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (IS_STRING(peek(0)) && IS_NUMERIC(peek(1))) {
                 ObjString* str = AS_STRING(pop());
                 Value num = pop();
@@ -949,6 +1041,8 @@ static InterpretResult run_inner(void) {
             break;
         }
         case OP_DIVIDE: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_binary_op(&frame, "_div", "_rdiv", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
                 if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -993,6 +1087,8 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_MODULO: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_binary_op(&frame, "_mod", "_rmod", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
                 if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1037,6 +1133,8 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_POWER: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_binary_op(&frame, "_pow", "_rpow", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
                 if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1047,6 +1145,8 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_FLOOR_DIV: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_binary_op(&frame, "_floordiv", "_rfloordiv", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
                 if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1096,6 +1196,7 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_BIT_AND: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
             if (IS_SET(peek(0)) || IS_SET(peek(1))) {
                 if (!IS_SET(peek(0)) || !IS_SET(peek(1))) {
                     if (raise_error(&frame, "Both operands must be sets for set intersection.")) { break; } return INTERPRET_RUNTIME_ERROR;
@@ -1109,6 +1210,7 @@ static InterpretResult run_inner(void) {
                 push(OBJ_VAL(out));
                 break;
             }
+            { int opr = jts_try_binary_op(&frame, "_band", "_rband", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
                 if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1120,6 +1222,7 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_BIT_OR: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
             if (IS_SET(peek(0)) || IS_SET(peek(1))) {
                 if (!IS_SET(peek(0)) || !IS_SET(peek(1))) {
                     if (raise_error(&frame, "Both operands must be sets for set union.")) { break; } return INTERPRET_RUNTIME_ERROR;
@@ -1132,6 +1235,7 @@ static InterpretResult run_inner(void) {
                 push(OBJ_VAL(out));
                 break;
             }
+            { int opr = jts_try_binary_op(&frame, "_bor", "_rbor", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
                 if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1143,6 +1247,7 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_BIT_XOR: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
             if (IS_SET(peek(0)) || IS_SET(peek(1))) {
                 if (!IS_SET(peek(0)) || !IS_SET(peek(1))) {
                     if (raise_error(&frame, "Both operands must be sets for symmetric difference.")) { break; } return INTERPRET_RUNTIME_ERROR;
@@ -1159,6 +1264,7 @@ static InterpretResult run_inner(void) {
                 push(OBJ_VAL(out));
                 break;
             }
+            { int opr = jts_try_binary_op(&frame, "_bxor", "_rbxor", 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
                 if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1170,6 +1276,8 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_BIT_NOT: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_unary_op(&frame, "_bnot"); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0))) {
                 if (raise_error(&frame, "Operand must be a number.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1180,6 +1288,8 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_SHIFT_LEFT: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_binary_op(&frame, "_shl", NULL, 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
                 if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1202,6 +1312,8 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_SHIFT_RIGHT: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_binary_op(&frame, "_shr", NULL, 0); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
                 if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1224,6 +1336,8 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_NEGATE: {
+            if (frame->op_pending) { frame->op_pending = false; frame->op_pending_invert = false; break; }
+            { int opr = jts_try_unary_op(&frame, "_neg"); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             if (!IS_NUMERIC(peek(0))) {
                 if (raise_error(&frame, "Operand must be a number.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
@@ -1238,11 +1352,25 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_NOT: {
+            if (frame->op_pending) {
+                bool inv = frame->op_pending_invert;
+                frame->op_pending = false; frame->op_pending_invert = false;
+                { Value r = pop(); push(BOOL_VAL(inv ? is_falsey(r) : !is_falsey(r))); }
+                break;
+            }
+            { int opr = jts_try_unary_op(&frame, "_not"); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             push(BOOL_VAL(is_falsey(pop())));
             break;
         }
 
         case OP_EQUAL: {
+            if (frame->op_pending) {
+                bool inv = frame->op_pending_invert;
+                frame->op_pending = false; frame->op_pending_invert = false;
+                { Value r = pop(); push(BOOL_VAL(inv ? is_falsey(r) : !is_falsey(r))); }
+                break;
+            }
+            { int opr = jts_try_binary_op(&frame, "_eq", "_eq", 1); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             Value b = pop();
             Value a = pop();
             push(BOOL_VAL(values_equal(a, b)));
@@ -1250,6 +1378,14 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_NOT_EQUAL: {
+            if (frame->op_pending) {
+                bool inv = frame->op_pending_invert;
+                frame->op_pending = false; frame->op_pending_invert = false;
+                { Value r = pop(); push(BOOL_VAL(inv ? is_falsey(r) : !is_falsey(r))); }
+                break;
+            }
+            { int opr = jts_try_binary_op(&frame, "_ne", "_ne", 1); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
+            { int opr = jts_try_binary_op(&frame, "_eq", "_eq", 2); if (opr > 0) { break; } if (opr < 0) return INTERPRET_RUNTIME_ERROR; }
             Value b = pop();
             Value a = pop();
             push(BOOL_VAL(!values_equal(a, b)));
@@ -1279,6 +1415,25 @@ static InterpretResult run_inner(void) {
         case OP_LESS:
         case OP_GREATER_EQUAL:
         case OP_LESS_EQUAL: {
+            if (frame->op_pending) {
+                bool inv = frame->op_pending_invert;
+                frame->op_pending = false; frame->op_pending_invert = false;
+                { Value r = pop(); push(BOOL_VAL(inv ? is_falsey(r) : !is_falsey(r))); }
+                break;
+            }
+            {
+                const char* lname = "_lt";
+                const char* rname = "_gt";
+                switch (instruction) {
+                    case OP_GREATER: lname = "_gt"; rname = "_lt"; break;
+                    case OP_GREATER_EQUAL: lname = "_ge"; rname = "_le"; break;
+                    case OP_LESS_EQUAL: lname = "_le"; rname = "_ge"; break;
+                    default: break;
+                }
+                int opr = jts_try_binary_op(&frame, lname, rname, 1);
+                if (opr > 0) { break; }
+                if (opr < 0) return INTERPRET_RUNTIME_ERROR;
+            }
             if (IS_STRING(peek(0)) && IS_STRING(peek(1))) {
                 ObjString* b = AS_STRING(pop());
                 ObjString* a = AS_STRING(pop());
@@ -1385,8 +1540,13 @@ static InterpretResult run_inner(void) {
 
         case OP_SAY: {
             Value value = pop();
-            print_value(value);
-            printf("\n");
+            Value svalue;
+            if (jts_instance_string_value(value, &svalue) && IS_STRING(svalue)) {
+                printf("%s\n", AS_CSTRING(svalue));
+            } else {
+                print_value(value);
+                printf("\n");
+            }
             fflush(stdout);
             break;
         }
@@ -1461,6 +1621,25 @@ static InterpretResult run_inner(void) {
                         } else {
                             if (raise_error(&frame, "Namespace member '%s' is not callable.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
                         }
+                        break;
+                    }
+                }
+
+                /* Instance methods take precedence over same-named natives
+                   (e.g. a user method named "get" vs the dict get() native). */
+                if (arg_count >= 1 && IS_INSTANCE(vm.stack_top[-arg_count])) {
+                    ObjInstance* receiver_inst = AS_INSTANCE(vm.stack_top[-arg_count]);
+                    Value method_val;
+                    int vis = 0;
+                    if (jts_find_method(receiver_inst->klass, name, &method_val, &vis)) {
+                        if (!jts_method_accessible(receiver_inst->klass, jts_context_class(frame), vis)) {
+                            if (raise_error(&frame, vis == 1 ? "Private method '%s' is not accessible here." : "Protected method '%s' is not accessible here.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
+                        }
+                        vm.stack_top[-arg_count - 1] = method_val;
+                        if (!call(method_val, arg_count)) {
+                            if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
+                        }
+                        frame = &vm.frames[vm.frame_count - 1];
                         break;
                     }
                 }
@@ -1971,6 +2150,8 @@ static InterpretResult run_inner(void) {
                 frame->ip = handler.handler_ip;
                 frame->scope_depth = handler.saved_scope_depth;
                 frame->destroy_pending = false;
+                frame->op_pending = false;
+                frame->op_pending_invert = false;
                 push(error);
                 break;
             }
@@ -2508,6 +2689,8 @@ InterpretResult vm_resume_generator(ObjGenerator* generator) {
     frame->pending_result = VOID_VAL;
     frame->has_pending_return = false;
     frame->destroy_pending = false;
+    frame->op_pending = false;
+    frame->op_pending_invert = false;
     
     // Restore saved local variables if this is a resume
     if (generator->ip > 0 && generator->saved_slot_count > 0) {

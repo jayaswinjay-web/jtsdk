@@ -124,7 +124,12 @@ static ObjString* value_to_display_string(Value value) {
 static bool native_print(int arg_count, Value* args, Value* result) {
     for (int i = 0; i < arg_count; i++) {
         if (i > 0) printf(" ");
-        print_value(args[i]);
+        Value svalue;
+        if (jts_instance_string_value(args[i], &svalue) && IS_STRING(svalue)) {
+            printf("%s", AS_CSTRING(svalue));
+        } else {
+            print_value(args[i]);
+        }
     }
     printf("\n");
     fflush(stdout);
@@ -343,6 +348,13 @@ static bool native_string(int arg_count, Value* args, Value* result) {
     if (IS_STRING(args[0])) {
         *result = args[0];
         return true;
+    }
+    {
+        Value svalue;
+        if (jts_instance_string_value(args[0], &svalue)) {
+            *result = IS_STRING(svalue) ? svalue : OBJ_VAL(value_to_display_string(svalue));
+            return true;
+        }
     }
     if (IS_NUMERIC(args[0])) {
         Value str = number_to_string(AS_NUMERIC(args[0]));

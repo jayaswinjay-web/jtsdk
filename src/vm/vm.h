@@ -29,6 +29,8 @@ typedef struct {
     Value pending_result;
     bool has_pending_return;
     bool destroy_pending;
+    bool op_pending;
+    bool op_pending_invert;
 } CallFrame;
 
 typedef struct {
@@ -126,4 +128,5 @@ int vm_release_all(void);
 void vm_reacquire_all(int saved);
 void jts_gc_mark_extra(void);
 bool jts_call_destroy_if_needed(Obj* obj);
+bool jts_instance_string_value(Value value, Value* out);
 #endif
