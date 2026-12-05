@@ -312,7 +312,7 @@ say("MSE: " + str(mse(pred, actual)))`
           return;
         } catch (_) {}
       }
-      setStatus('WASM not built - build with scripts/build-wasm', 'warn');
+      setStatus('Runtime not ready. Please refresh the page.', 'warn');
       runBtn.disabled = false;
     }
 
@@ -324,15 +324,8 @@ say("MSE: " + str(mse(pred, actual)))`
       stdinIndex = 0;
 
       if (!jtsReady || !jtsRun) {
-        appendOutput('[JTS GO Playground]\n');
-        appendOutput('The WebAssembly runtime (jts.wasm/jts.js) is not loaded.\n\n');
-        appendOutput('To enable in-browser execution:\n');
-        appendOutput('  1. Install Emscripten SDK (emsdk)\n');
-        appendOutput('  2. Run: scripts/build-wasm.ps1 (Windows) or scripts/build-wasm.sh (POSIX)\n');
-        appendOutput('  3. Deploy the playground/ folder to Cloudflare Pages\n\n');
-        appendOutput('Your code was not executed, but it is ready below:\n\n');
-        appendOutput(code + '\n');
-        setStatus('Runtime not built', 'warn');
+        appendOutput('Runtime is not ready yet. Please refresh the page and try again.\n');
+        setStatus('Runtime not ready', 'warn');
         return;
       }
 
