@@ -6,9 +6,9 @@
 #include "core/table.h"
 #include "core/object.h"
 
-#define STACK_MAX 256
-#define FRAMES_MAX 64
-#define MAX_EXCEPTION_HANDLERS 64
+#define STACK_MAX 16384
+#define FRAMES_MAX 1024
+#define MAX_EXCEPTION_HANDLERS 256
 
 typedef struct {
     ObjFunction* function;
@@ -46,6 +46,9 @@ typedef struct {
     ObjUpvalue* open_upvalues;
     ExceptionHandler handlers[MAX_EXCEPTION_HANDLERS];
     int handler_count;
+
+    int callback_boundary;
+    Value callback_result;
 
     const char* program_dir;
     const char* install_dir;
@@ -100,5 +103,6 @@ const char* vm_get_source(void);
 int vm_get_source_length(void);
 
 InterpretResult vm_resume_generator(ObjGenerator* generator);
-
+bool vm_invoke_callback(Value func, int arg_count);
+bool vm_invoke_http(Value func, int arg_count, Value* out_result);
 #endif

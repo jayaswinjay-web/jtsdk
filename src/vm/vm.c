@@ -131,6 +131,17 @@ static Value peek(int distance) {
     return vm.stack_top[-1 - distance];
 }
 
+static bool is_falsey(Value value) {
+    if (IS_VOID(value)) return true;
+    if (IS_BOOL(value)) return !AS_BOOL(value);
+    if (IS_NUMBER(value)) return AS_NUMBER(value) == 0;
+    if (IS_STRING(value)) return AS_STRING(value)->length == 0;
+    if (IS_LIST(value)) return AS_LIST(value)->count == 0;
+    if (IS_SET(value)) return AS_SET(value)->count == 0;
+    if (IS_DICT(value)) return AS_DICT(value)->entries.count == 0;
+    return false;
+}
+
 static void runtime_error(const char* format, ...) {
     va_list args;
     va_start(args, format);
@@ -875,11 +886,7 @@ static InterpretResult run(void) {
         }
 
         case OP_NOT: {
-            Value val = pop();
-            bool is_falsy = IS_VOID(val) || (IS_BOOL(val) && !AS_BOOL(val)) ||
-                            (IS_NUMBER(val) && AS_NUMBER(val) == 0) ||
-                            (IS_STRING(val) && AS_STRING(val)->length == 0);
-            push(BOOL_VAL(is_falsy));
+            push(BOOL_VAL(is_falsey(pop())));
             break;
         }
 
@@ -999,10 +1006,7 @@ static InterpretResult run(void) {
         case OP_ASSERT: {
             Value message = pop();
             Value condition = pop();
-            bool is_falsy = IS_VOID(condition) || (IS_BOOL(condition) && !AS_BOOL(condition)) ||
-                            (IS_NUMBER(condition) && AS_NUMBER(condition) == 0) ||
-                            (IS_STRING(condition) && AS_STRING(condition)->length == 0);
-            if (is_falsy) {
+            if (is_falsey(condition)) {
                 if (IS_STRING(message) && AS_STRING(message)->length > 0) {
                     runtime_error("Assertion failed: %s", AS_CSTRING(message));
                 } else {
@@ -1029,11 +1033,7 @@ static InterpretResult run(void) {
 
         case OP_JUMP_IF_FALSE: {
             uint16_t offset = READ_SHORT();
-            Value val = peek(0);
-            bool is_falsy = IS_VOID(val) || (IS_BOOL(val) && !AS_BOOL(val)) ||
-                            (IS_NUMBER(val) && AS_NUMBER(val) == 0) ||
-                            (IS_STRING(val) && AS_STRING(val)->length == 0);
-            if (is_falsy) {
+            if (is_falsey(peek(0))) {
                 frame->ip += offset;
             }
             break;
