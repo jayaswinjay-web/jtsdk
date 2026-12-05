@@ -45,7 +45,7 @@ static bool match_char(Scanner* scanner, char expected) {
     return true;
 }
 
-static Token make_token(Scanner* scanner, TokenType type) {
+static Token make_token(Scanner* scanner, JtsTokenType type) {
     Token token;
     token.type = type;
     token.start = scanner->start;
@@ -54,7 +54,7 @@ static Token make_token(Scanner* scanner, TokenType type) {
     return token;
 }
 
-static Token make_token_at(Scanner* scanner, TokenType type, const char* start, int length) {
+static Token make_token_at(Scanner* scanner, JtsTokenType type, const char* start, int length) {
     Token token;
     token.type = type;
     token.start = start;
@@ -92,8 +92,8 @@ static void skip_whitespace_and_comments(Scanner* scanner) {
     }
 }
 
-static TokenType check_keyword(Scanner* scanner, int start_off, int length,
-                                const char* rest, TokenType type) {
+static JtsTokenType check_keyword(Scanner* scanner, int start_off, int length,
+                                const char* rest, JtsTokenType type) {
     if (scanner->current - scanner->start == start_off + length &&
         memcmp(scanner->start + start_off, rest, length) == 0) {
         return type;
@@ -101,7 +101,7 @@ static TokenType check_keyword(Scanner* scanner, int start_off, int length,
     return TOKEN_IDENTIFIER;
 }
 
-static TokenType identifier_type(Scanner* scanner) {
+static JtsTokenType identifier_type(Scanner* scanner) {
     switch (scanner->start[0]) {
         case 'a':
             if (scanner->current - scanner->start > 1) {
@@ -162,6 +162,7 @@ static TokenType identifier_type(Scanner* scanner) {
             if (scanner->current - scanner->start > 1) {
                 switch (scanner->start[1]) {
                     case 'a': return check_keyword(scanner, 2, 3, "lse", TOKEN_FALSE);
+                    case 'f': return check_keyword(scanner, 2, 0, "", TOKEN_IF);
                     case 'i': return check_keyword(scanner, 2, 5, "nally", TOKEN_FINALLY);
                     case 'l': return check_keyword(scanner, 2, 3, "oat", TOKEN_FLOAT);
                     case 'o': return check_keyword(scanner, 2, 1, "r", TOKEN_FOR);
@@ -169,20 +170,20 @@ static TokenType identifier_type(Scanner* scanner) {
                 }
             }
             break;
+        case 'i':
+            if (scanner->current - scanner->start > 1) {
+                switch (scanner->start[1]) {
+                    case 'a': return check_keyword(scanner, 2, 3, "lse", TOKEN_FALSE);
+                    case 'f': return check_keyword(scanner, 2, 0, "", TOKEN_IF);
+                    case 'n': return check_keyword(scanner, 2, 0, "", TOKEN_IN);
+                    case 's': return check_keyword(scanner, 2, 0, "", TOKEN_IS);
+                }
+            }
+            break;
         case 'h':
             if (scanner->current - scanner->start > 1) {
                 switch (scanner->start[1]) {
                     case 't': return check_keyword(scanner, 2, 2, "tp", TOKEN_HTTP);
-                }
-            }
-            break;
-        case 'i':
-            if (scanner->current - scanner->start > 1) {
-                switch (scanner->start[1]) {
-                    case 'f': return check_keyword(scanner, 2, 0, "", TOKEN_IF);
-                    case 'm': return check_keyword(scanner, 2, 4, "port", TOKEN_IMPORT);
-                    case 's': return check_keyword(scanner, 1, 1, "s", TOKEN_IS);
-                    case 'n': return check_keyword(scanner, 2, 0, "", TOKEN_INT);
                 }
             }
             break;
@@ -273,7 +274,7 @@ static TokenType identifier_type(Scanner* scanner) {
                         return check_keyword(scanner, 2, 2, "ue", TOKEN_TRUE);
                     case 'y':
                         if (scanner->current - scanner->start > 2 && scanner->start[2] == 'p')
-                            return check_keyword(scanner, 3, 1, "e", TOKEN_TYPE);
+                            return check_keyword(scanner, 3, 1, "e", TOKEN_TYPE_KW);
                         break;
                     case 'h': return check_keyword(scanner, 2, 3, "row", TOKEN_THROW);
                 }

@@ -4,6 +4,9 @@
 #ifdef _WIN32
 #include <direct.h>
 #else
+#include <dirent.h>
+#include <limits.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #define _getcwd getcwd
 #endif
@@ -15,6 +18,12 @@
 #include "core/chunk.h"
 #include "core/memory.h"
 #include "io/fileio.h"
+
+#ifdef _WIN32
+/* Included after project headers: windows.h/winnt.h define TokenType,
+   which would collide with compiler/scanner.h if included first. */
+#include <windows.h>
+#endif
 
 static ToolType detect_tool(const char* program_name) {
     const char* name = program_name;
@@ -49,6 +58,8 @@ static void print_usage(const char* program_name) {
     printf("  jts new <name>                 Create a new file with starter template\n");
     printf("  jts run <file.jts>             Compile and run a file\n");
     printf("  jts build <file.jts>           Compile to bytecode (.jbc)\n");
+    printf("  jts build --exe <file.jts> [out] Build standalone executable (bytecode embedded)\n");
+    printf("  jts test [dir]                 Run .jts test files in dir (default: tests)\n");
     printf("  jts <file.jts>                 Compile and run (same as run)\n");
     printf("  jts                            Interactive REPL\n");
     printf("\nOptions:\n");
@@ -75,6 +86,106 @@ static int run_update(void) {
     }
     return result;
 }
+
+static void setup_vm_dirs(const char* argv0);
+
+#ifndef __EMSCRIPTEN__
+#define JTS_EXE_MAGIC 0x5853544Au /* "JTSX" */
+#define JTS_EXE_VERSION 1u
+
+static bool get_self_exe_path(char* buf, size_t cap, const char* argv0) {
+#ifdef _WIN32
+    DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)cap);
+    return n > 0 && n < cap;
+#else
+    ssize_t n = readlink("/proc/self/exe", buf, cap - 1);
+    if (n > 0) { buf[n] = '\0'; return true; }
+    if (argv0 != NULL && argv0[0] != '\0') { snprintf(buf, cap, "%s", argv0); return true; }
+    return false;
+#endif
+}
+
+/* If this executable carries an embedded .jbc payload (built with
+   `jts build --exe`), run it and return the process exit code.
+   Returns -1 when no embedded payload is present. */
+static int try_run_embedded(int argc, const char* argv[]) {
+    char exe_path[1024];
+    if (!get_self_exe_path(exe_path, sizeof(exe_path), argc > 0 ? argv[0] : NULL)) return -1;
+    FILE* self = fopen(exe_path, "rb");
+    if (self == NULL) return -1;
+    if (fseek(self, 0, SEEK_END) != 0) { fclose(self); return -1; }
+    long total = ftell(self);
+    if (total <= 16) { fclose(self); return -1; }
+    if (fseek(self, total - 16, SEEK_SET) != 0) { fclose(self); return -1; }
+    uint64_t payload_size = 0;
+    uint32_t magic = 0, version = 0;
+    if (fread(&payload_size, sizeof(uint64_t), 1, self) != 1 ||
+        fread(&magic, sizeof(uint32_t), 1, self) != 1 ||
+        fread(&version, sizeof(uint32_t), 1, self) != 1) { fclose(self); return -1; }
+    if (magic != JTS_EXE_MAGIC || version != JTS_EXE_VERSION ||
+        payload_size == 0 || payload_size > (uint64_t)(total - 16)) {
+        fclose(self);
+        return -1;
+    }
+    /* Embedded payload present: stage it in an anonymous temp stream. */
+    FILE* payload = tmpfile();
+    if (payload == NULL) { fclose(self); return 74; }
+    if (fseek(self, total - 16 - (long)payload_size, SEEK_SET) != 0) {
+        fclose(self); fclose(payload); return 74;
+    }
+    uint64_t remaining = payload_size;
+    unsigned char buf[8192];
+    while (remaining > 0) {
+        size_t want = remaining > sizeof(buf) ? sizeof(buf) : (size_t)remaining;
+        size_t got = fread(buf, 1, want, self);
+        if (got == 0 || fwrite(buf, 1, got, payload) != got) {
+            fclose(self); fclose(payload); return 74;
+        }
+        remaining -= got;
+    }
+    rewind(payload);
+    fclose(self);
+
+    setup_vm_dirs(exe_path);
+    const char** script_argv = (const char**)calloc((size_t)argc + 2, sizeof(char*));
+    int n = 0;
+    script_argv[n++] = argv[0];
+    script_argv[n++] = exe_path;
+    for (int i = 1; i < argc; i++) script_argv[n++] = argv[i];
+    script_argv[n] = NULL;
+    set_program_args(n, script_argv);
+
+    Chunk chunk;
+    init_chunk(&chunk);
+    init_vm();
+    if (!load_bytecode_stream(payload, &chunk)) {
+        fprintf(stderr, "Failed to load embedded bytecode\n");
+        fclose(payload);
+        free_vm();
+        free_chunk(&chunk);
+        free((void*)script_argv);
+        return 65;
+    }
+    fclose(payload);
+    ObjFunction* function = new_function();
+    function->chunk = chunk;
+    init_chunk(&chunk); /* ownership transferred to function */
+    push(OBJ_VAL(function));
+    vm_call(OBJ_VAL(function), 0);
+    InterpretResult result = vm_exec();
+    free_vm();
+    free_chunk(&chunk);
+    free((void*)script_argv);
+    if (result == INTERPRET_RUNTIME_ERROR) return 70;
+    if (result == INTERPRET_COMPILE_ERROR) return 65;
+    return 0;
+}
+#else
+static int try_run_embedded(int argc, const char* argv[]) {
+    (void)argc; (void)argv;
+    return -1;
+}
+#endif
 
 static void repl(void) {
     print_version();
@@ -273,6 +384,184 @@ static void run_file(const char* path, ToolType tool) {
         free_vm();
         free_file(source);
     }
+}
+
+#ifndef __EMSCRIPTEN__
+static int build_exe(const char* input, const char* output_opt, const char* argv0) {
+    char output[1024];
+    if (output_opt != NULL) {
+        snprintf(output, sizeof(output), "%s", output_opt);
+    } else {
+        snprintf(output, sizeof(output), "%s", input);
+        size_t olen = strlen(output);
+        if (olen > 4 && strcmp(output + olen - 4, ".jts") == 0) output[olen - 4] = '\0';
+        strncat(output, ".exe", sizeof(output) - strlen(output) - 1);
+    }
+    char temp_path[1100];
+    snprintf(temp_path, sizeof(temp_path), "%s.jbcpart", output);
+
+    char* source = read_file(input);
+    init_vm();
+    Chunk chunk;
+    init_chunk(&chunk);
+    if (!compile(source, &chunk)) {
+        fprintf(stderr, "Compilation failed.\n");
+        free_chunk(&chunk);
+        free_vm();
+        free_file(source);
+        return 65;
+    }
+    bool saved = save_bytecode(&chunk, temp_path);
+    free_chunk(&chunk);
+    free_vm();
+    free_file(source);
+    if (!saved) return 74;
+
+    FILE* tf = fopen(temp_path, "rb");
+    if (tf == NULL) return 74;
+    fseek(tf, 0, SEEK_END);
+    uint64_t payload_size = (uint64_t)ftell(tf);
+    rewind(tf);
+
+    char self_path[1024];
+    if (!get_self_exe_path(self_path, sizeof(self_path), argv0)) {
+        fprintf(stderr, "Cannot locate running executable to embed into.\n");
+        fclose(tf);
+        remove(temp_path);
+        return 74;
+    }
+    if (strcmp(self_path, output) == 0) {
+        fprintf(stderr, "Output would overwrite the running executable.\n");
+        fclose(tf);
+        remove(temp_path);
+        return 1;
+    }
+
+    FILE* in = fopen(self_path, "rb");
+    FILE* out = fopen(output, "wb");
+    if (in == NULL || out == NULL) {
+        fprintf(stderr, "Cannot create standalone executable '%s'.\n", output);
+        if (in) fclose(in);
+        if (out) fclose(out);
+        fclose(tf);
+        remove(temp_path);
+        return 74;
+    }
+    unsigned char buf[8192];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, got, out) != got) {
+            fclose(in); fclose(out); fclose(tf); remove(temp_path);
+            return 74;
+        }
+    }
+    fclose(in);
+    while ((got = fread(buf, 1, sizeof(buf), tf)) > 0) {
+        if (fwrite(buf, 1, got, out) != got) {
+            fclose(out); fclose(tf); remove(temp_path);
+            return 74;
+        }
+    }
+    uint32_t magic = JTS_EXE_MAGIC;
+    uint32_t version = JTS_EXE_VERSION;
+    fwrite(&payload_size, sizeof(uint64_t), 1, out);
+    fwrite(&magic, sizeof(uint32_t), 1, out);
+    fwrite(&version, sizeof(uint32_t), 1, out);
+    fclose(out);
+    fclose(tf);
+    remove(temp_path);
+#ifndef _WIN32
+    chmod(output, 0755);
+#endif
+    printf("Built standalone executable '%s'\n", output);
+    return 0;
+}
+#endif
+
+static int cmp_test_names(const void* a, const void* b) {
+    return strcmp(*(char* const*)a, *(char* const*)b);
+}
+
+static int run_tests(const char* dir) {
+    char** names = NULL;
+    int count = 0, capacity = 0;
+#ifdef _WIN32
+    {
+        char pattern[1100];
+        size_t dlen = strlen(dir);
+        if (dlen > 0 && (dir[dlen - 1] == '\\' || dir[dlen - 1] == '/'))
+            snprintf(pattern, sizeof(pattern), "%s*.jts", dir);
+        else
+            snprintf(pattern, sizeof(pattern), "%s\\*.jts", dir);
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(pattern, &fd);
+        if (h == INVALID_HANDLE_VALUE) {
+            fprintf(stderr, "No test files found in '%s'\n", dir);
+            return 74;
+        }
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+            if (count == capacity) { capacity = capacity < 16 ? 16 : capacity * 2; names = (char**)realloc(names, sizeof(char*) * (size_t)capacity); }
+            size_t nl = strlen(fd.cFileName) + 1;
+            names[count] = (char*)malloc(nl); memcpy(names[count], fd.cFileName, nl); count++;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    {
+        DIR* d = opendir(dir);
+        if (d == NULL) {
+            fprintf(stderr, "Cannot open test directory '%s'\n", dir);
+            return 74;
+        }
+        struct dirent* ent;
+        while ((ent = readdir(d)) != NULL) {
+            size_t nl = strlen(ent->d_name);
+            if (nl <= 4 || strcmp(ent->d_name + nl - 4, ".jts") != 0) continue;
+            if (count == capacity) { capacity = capacity < 16 ? 16 : capacity * 2; names = (char**)realloc(names, sizeof(char*) * (size_t)capacity); }
+            names[count] = (char*)malloc(nl + 1); memcpy(names[count], ent->d_name, nl + 1); count++;
+        }
+        closedir(d);
+    }
+#endif
+    if (count > 1) qsort(names, (size_t)count, sizeof(char*), cmp_test_names);
+
+    int passed = 0, failed = 0, skipped = 0;
+    for (int i = 0; i < count; i++) {
+        const char* name = names[i];
+        if (strcmp(name, "http_server.jts") == 0 || strcmp(name, "web_test.jts") == 0 ||
+            strcmp(name, "website.jts") == 0) {
+            printf("SKIP %s (long-running server test)\n", name);
+            skipped++;
+            continue;
+        }
+        char path[1100];
+        size_t dlen = strlen(dir);
+        if (dlen > 0 && (dir[dlen - 1] == '\\' || dir[dlen - 1] == '/'))
+            snprintf(path, sizeof(path), "%s%s", dir, name);
+        else
+            snprintf(path, sizeof(path), "%s/%s", dir, name);
+        printf("RUN %s ... ", name);
+        fflush(stdout);
+        char* source = read_file(path);
+        set_script_program_dir(path);
+        init_vm();
+        InterpretResult r = interpret(source);
+        free_vm();
+        free_file(source);
+        if (r == INTERPRET_OK) {
+            printf("PASS\n");
+            passed++;
+        } else {
+            printf("FAIL (exit %d)\n", r == INTERPRET_COMPILE_ERROR ? 65 : 70);
+            failed++;
+        }
+        fflush(stdout);
+    }
+    printf("\n%d passed, %d failed, %d skipped (of %d files)\n", passed, failed, skipped, count);
+    for (int i = 0; i < count; i++) free(names[i]);
+    free(names);
+    return failed > 0 ? 1 : 0;
 }
 
 static void chunk_set_breakpoint_at_line_recursive(Chunk* chunk, int line_num) {
@@ -562,6 +851,28 @@ int main(int argc, const char* argv[]) {
     setup_vm_dirs(argc > 0 ? argv[0] : NULL);
     ToolType tool = detect_tool(argv[0]);
 
+#ifndef __EMSCRIPTEN__
+    {
+        bool first_is_command_or_file = false;
+        if (argc > 1) {
+            const char* a1 = argv[1];
+            const char* commands[] = {"init", "new", "run", "build", "test",
+                "--help", "-h", "--version", "-v", "--update", "-u", "--debug", NULL};
+            for (int c = 0; commands[c] != NULL; c++) {
+                if (strcmp(a1, commands[c]) == 0) first_is_command_or_file = true;
+            }
+            size_t a1len = strlen(a1);
+            if (a1len > 4 && (strcmp(a1 + a1len - 4, ".jts") == 0 || strcmp(a1 + a1len - 4, ".jbc") == 0)) {
+                first_is_command_or_file = true;
+            }
+        }
+        if (!first_is_command_or_file) {
+            int erc = try_run_embedded(argc, argv);
+            if (erc >= 0) return erc;
+        }
+    }
+#endif
+
     if (argc == 1) {
         repl();
         return 0;
@@ -623,7 +934,27 @@ int main(int argc, const char* argv[]) {
                 return 1;
             }
         }
+        if (strcmp(argv[i], "test") == 0) {
+            const char* dir = "tests";
+            if (i + 1 < argc) dir = argv[++i];
+            return run_tests(dir);
+        }
         if (strcmp(argv[i], "build") == 0) {
+            if (i + 1 < argc && strcmp(argv[i + 1], "--exe") == 0) {
+#ifndef __EMSCRIPTEN__
+                if (i + 2 < argc) {
+                    const char* input = argv[i + 2];
+                    const char* out = (i + 3 < argc) ? argv[i + 3] : NULL;
+                    return build_exe(input, out, argv[0]);
+                } else {
+                    fprintf(stderr, "Usage: jts build --exe <file.jts> [output]\n");
+                    return 1;
+                }
+#else
+                fprintf(stderr, "jts build --exe is not available in the browser build.\n");
+                return 1;
+#endif
+            }
             if (i + 1 < argc) {
                 i++;
                 run_file(argv[i], TOOL_JTSC);

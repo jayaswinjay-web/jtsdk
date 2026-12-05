@@ -43,7 +43,7 @@ static void declaration(Compiler* compiler);
 static void expression_statement(Compiler* compiler);
 static void del_statement(Compiler* compiler);
 static void assert_statement(Compiler* compiler);
-static ParseRule* get_rule(TokenType type);
+static ParseRule* get_rule(JtsTokenType type);
 static void parse_precedence(Compiler* compiler, Precedence precedence);
 
 // Loop control: break/continue need to know current loop depth and patch targets
@@ -86,13 +86,13 @@ static void advance(Compiler* compiler) {
     }
 }
 
-static bool match(Compiler* compiler, TokenType type) {
+static bool match(Compiler* compiler, JtsTokenType type) {
     if (compiler->current.type != type) return false;
     advance(compiler);
     return true;
 }
 
-static void consume(Compiler* compiler, TokenType type, const char* message) {
+static void consume(Compiler* compiler, JtsTokenType type, const char* message) {
     if (compiler->current.type == type) {
         advance(compiler);
         return;
@@ -1210,7 +1210,7 @@ static void synchronize(Compiler* compiler) {
 /* Expression parsing - Pratt parser */
 
 static void binary(Compiler* compiler, bool can_assign) {
-    TokenType operator_type = compiler->previous.type;
+    JtsTokenType operator_type = compiler->previous.type;
     ParseRule* rule = get_rule(operator_type);
 
     if (operator_type == TOKEN_AND) {
@@ -1488,7 +1488,7 @@ static void string_literal(Compiler* compiler, bool can_assign) {
 }
 
 static void unary(Compiler* compiler, bool can_assign) {
-    TokenType operator_type = compiler->previous.type;
+    JtsTokenType operator_type = compiler->previous.type;
     parse_precedence(compiler, PREC_UNARY);
 
     switch (operator_type) {
@@ -1552,7 +1552,7 @@ static void named_variable(Compiler* compiler, Token name, bool can_assign) {
                               compiler->current.type == TOKEN_CARET_EQUAL ||
                               compiler->current.type == TOKEN_LESS_LESS_EQUAL ||
                               compiler->current.type == TOKEN_GREATER_GREATER_EQUAL)) {
-        TokenType op = compiler->current.type;
+        JtsTokenType op = compiler->current.type;
         advance(compiler);
         emit_bytes(compiler, get_op, (uint8_t)arg);
         expression(compiler);
@@ -2258,7 +2258,7 @@ ParseRule rules[] = {
     [TOKEN_VOID]          = {literal,  NULL,        PREC_NONE},
     [TOKEN_NOT]           = {unary,    NULL,        PREC_NONE},
     [TOKEN_LEN]           = {len_expr, NULL,        PREC_NONE},
-    [TOKEN_TYPE]          = {type_expr, NULL,       PREC_NONE},
+    [TOKEN_TYPE_KW]          = {type_expr, NULL,       PREC_NONE},
     [TOKEN_SET]           = {set_expr, NULL,        PREC_NONE},
     [TOKEN_ASK]         = {input_expression, NULL, PREC_NONE},
     [TOKEN_APPEND]        = {append_expr, NULL,     PREC_NONE},
@@ -2280,7 +2280,7 @@ ParseRule rules[] = {
 
 #define RULE_COUNT (sizeof(rules) / sizeof(rules[0]))
 
-static ParseRule* get_rule(TokenType type) {
+static ParseRule* get_rule(JtsTokenType type) {
     if ((int)type >= 0 && (int)type < (int)RULE_COUNT) {
         return &rules[type];
     }

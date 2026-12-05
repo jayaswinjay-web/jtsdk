@@ -2962,6 +2962,368 @@ static bool native_cwd(int arg_count, Value* args, Value* result) {
     return true;
 }
 
+static int cmp_strp(const void* a, const void* b) {
+    return strcmp(*(char* const*)a, *(char* const*)b);
+}
+
+static bool native_list_dir(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1 || !IS_STRING(args[0])) { fprintf(stderr, "JTS GO: list_dir() expects 1 string argument\n"); return false; }
+    const char* path = AS_CSTRING(args[0]);
+    char** names = NULL;
+    int count = 0, capacity = 0;
+    bool ok = true;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    {
+        char pattern[4096];
+        snprintf(pattern, sizeof(pattern), "%s\\*", path);
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(pattern, &fd);
+        if (h == INVALID_HANDLE_VALUE) ok = false;
+        else {
+            do {
+                if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+                if (count == capacity) { capacity = capacity < 16 ? 16 : capacity * 2; names = (char**)realloc(names, sizeof(char*) * (size_t)capacity); }
+                size_t nl = strlen(fd.cFileName) + 1;
+                names[count] = (char*)malloc(nl); memcpy(names[count], fd.cFileName, nl); count++;
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+    }
+#else
+    {
+        DIR* dir = opendir(path);
+        if (dir == NULL) ok = false;
+        else {
+            struct dirent* ent;
+            while ((ent = readdir(dir)) != NULL) {
+                if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+                if (count == capacity) { capacity = capacity < 16 ? 16 : capacity * 2; names = (char**)realloc(names, sizeof(char*) * (size_t)capacity); }
+                size_t nl = strlen(ent->d_name) + 1;
+                names[count] = (char*)malloc(nl); memcpy(names[count], ent->d_name, nl); count++;
+            }
+            closedir(dir);
+        }
+    }
+#endif
+    if (!ok) {
+        native_set_last_error("Cannot list directory '%s'", path);
+        fprintf(stderr, "JTS GO: Cannot list directory '%s'\n", path);
+        for (int i = 0; i < count; i++) free(names[i]);
+        free(names);
+        return false;
+    }
+    if (count > 1) qsort(names, (size_t)count, sizeof(char*), cmp_strp);
+    ObjList* list = new_list();
+    for (int i = 0; i < count; i++) {
+        list_append(list, OBJ_VAL(copy_string(names[i], (int)strlen(names[i]))));
+        free(names[i]);
+    }
+    free(names);
+    *result = OBJ_VAL(list);
+    return true;
+}
+
+static bool native_is_dir(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1 || !IS_STRING(args[0])) { fprintf(stderr, "JTS GO: is_dir() expects 1 string argument\n"); return false; }
+    const char* path = AS_CSTRING(args[0]);
+    bool isdir = false;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    DWORD attrs = GetFileAttributesA(path);
+    isdir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+    struct stat st;
+    isdir = stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+    *result = BOOL_VAL(isdir);
+    return true;
+}
+
+static bool native_path_exists(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1 || !IS_STRING(args[0])) { fprintf(stderr, "JTS GO: path_exists() expects 1 string argument\n"); return false; }
+    const char* path = AS_CSTRING(args[0]);
+    bool exists;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    exists = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+#else
+    struct stat st;
+    exists = stat(path, &st) == 0;
+#endif
+    *result = BOOL_VAL(exists);
+    return true;
+}
+
+static bool native_make_dir(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1 || !IS_STRING(args[0])) { fprintf(stderr, "JTS GO: make_dir() expects 1 string argument\n"); return false; }
+    const char* path = AS_CSTRING(args[0]);
+    bool ok;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    ok = CreateDirectoryA(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
+#else
+    ok = mkdir(path, 0777) == 0 || errno == EEXIST;
+#endif
+    if (!ok) {
+        native_set_last_error("Cannot create directory '%s'", path);
+        fprintf(stderr, "JTS GO: Cannot create directory '%s'\n", path);
+        return false;
+    }
+    *result = BOOL_VAL(true);
+    return true;
+}
+
+static bool native_remove_path(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1 || !IS_STRING(args[0])) { fprintf(stderr, "JTS GO: remove_path() expects 1 string argument\n"); return false; }
+    const char* path = AS_CSTRING(args[0]);
+    bool ok = false;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    DWORD attrs = GetFileAttributesA(path);
+    if (attrs != INVALID_FILE_ATTRIBUTES) {
+        ok = (attrs & FILE_ATTRIBUTE_DIRECTORY) ? RemoveDirectoryA(path) : DeleteFileA(path);
+    }
+#else
+    struct stat st;
+    if (stat(path, &st) == 0) ok = S_ISDIR(st.st_mode) ? (rmdir(path) == 0) : (unlink(path) == 0);
+#endif
+    if (!ok) {
+        native_set_last_error("Cannot remove path '%s'", path);
+        fprintf(stderr, "JTS GO: Cannot remove path '%s'\n", path);
+        return false;
+    }
+    *result = BOOL_VAL(true);
+    return true;
+}
+
+static bool native_file_size(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1 || !IS_STRING(args[0])) { fprintf(stderr, "JTS GO: file_size() expects 1 string argument\n"); return false; }
+    const char* path = AS_CSTRING(args[0]);
+    int64_t size = -1;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) {
+        size = (int64_t)(((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow);
+    }
+#else
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) size = (int64_t)st.st_size;
+#endif
+    if (size < 0) {
+        native_set_last_error("Cannot stat file '%s'", path);
+        fprintf(stderr, "JTS GO: Cannot stat file '%s'\n", path);
+        return false;
+    }
+    *result = INT_VAL(size);
+    return true;
+}
+
+static bool native_time_ms(int arg_count, Value* args, Value* result) {
+    if (arg_count != 0) { fprintf(stderr, "JTS GO: time_ms() expects 0 arguments\n"); return false; }
+    int64_t ms;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    ms = (int64_t)(ticks / 10000ULL) - 11644473600000LL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ms = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+    *result = INT_VAL(ms);
+    return true;
+}
+
+static bool native_clock_ms(int arg_count, Value* args, Value* result) {
+    if (arg_count != 0) { fprintf(stderr, "JTS GO: clock_ms() expects 0 arguments\n"); return false; }
+    int64_t ms;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    ms = (int64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ms = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+    *result = INT_VAL(ms);
+    return true;
+}
+
+/* ---- C FFI (v1): load shared libraries, resolve symbols, call them.
+   Calling convention: up to 4 integer/pointer args (strings pass their
+   C char* pointer), int64 return for ffi_call_i, char* return for
+   ffi_call_s. Not available in the browser (Emscripten) build. ---- */
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <dlfcn.h>
+#endif
+
+#define JTS_FFI_MAX_LIBS 16
+#define JTS_FFI_MAX_FUNCS 64
+static void* ffi_libs[JTS_FFI_MAX_LIBS];
+static void* ffi_funcs[JTS_FFI_MAX_FUNCS];
+static int ffi_func_lib[JTS_FFI_MAX_FUNCS];
+
+static int64_t ffi_arg_value(Value v) {
+    if (IS_INT(v)) return AS_INT(v);
+    if (IS_STRING(v)) return (int64_t)(uintptr_t)AS_CSTRING(v);
+    if (IS_BOOL(v)) return AS_BOOL(v) ? 1 : 0;
+    if (IS_NUMERIC(v)) return (int64_t)AS_NUMERIC(v);
+    return 0;
+}
+
+static bool ffi_get_func(int arg_count, Value* args, void** out_fn, const char* fname) {
+    if (!IS_INT(args[0]) && !IS_NUMERIC(args[0])) {
+        native_set_last_error("%s() expects a function id number as first argument", fname);
+        fprintf(stderr, "JTS GO: %s() expects a function id number as first argument\n", fname);
+        return false;
+    }
+    int64_t id = IS_INT(args[0]) ? AS_INT(args[0]) : (int64_t)AS_NUMERIC(args[0]);
+    if (id < 0 || id >= JTS_FFI_MAX_FUNCS || ffi_funcs[id] == NULL) {
+        native_set_last_error("%s(): invalid function id %lld", fname, (long long)id);
+        fprintf(stderr, "JTS GO: %s(): invalid function id %lld\n", fname, (long long)id);
+        return false;
+    }
+    (void)arg_count;
+    *out_fn = ffi_funcs[id];
+    return true;
+}
+
+static bool native_ffi_load(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1 || !IS_STRING(args[0])) { fprintf(stderr, "JTS GO: ffi_load() expects 1 string argument\n"); return false; }
+#ifdef __EMSCRIPTEN__
+    (void)result;
+    native_set_last_error("FFI is not available in the browser build");
+    fprintf(stderr, "JTS GO: FFI is not available in the browser build\n");
+    return false;
+#else
+    const char* path = AS_CSTRING(args[0]);
+    int slot = -1;
+    for (int i = 0; i < JTS_FFI_MAX_LIBS; i++) if (ffi_libs[i] == NULL) { slot = i; break; }
+    if (slot < 0) {
+        native_set_last_error("ffi_load(): too many open libraries");
+        fprintf(stderr, "JTS GO: ffi_load(): too many open libraries\n");
+        return false;
+    }
+    void* handle;
+#if defined(_WIN32)
+    handle = (void*)LoadLibraryA(path);
+#else
+    handle = dlopen(path, RTLD_NOW);
+#endif
+    if (handle == NULL) {
+        native_set_last_error("ffi_load(): cannot load '%s'", path);
+        fprintf(stderr, "JTS GO: ffi_load(): cannot load '%s'\n", path);
+        return false;
+    }
+    ffi_libs[slot] = handle;
+    *result = INT_VAL(slot);
+    return true;
+#endif
+}
+
+static bool native_ffi_func(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2 || !IS_NUMERIC(args[0]) || !IS_STRING(args[1])) { fprintf(stderr, "JTS GO: ffi_func() expects (library id, symbol name)\n"); return false; }
+#ifdef __EMSCRIPTEN__
+    (void)result;
+    native_set_last_error("FFI is not available in the browser build");
+    fprintf(stderr, "JTS GO: FFI is not available in the browser build\n");
+    return false;
+#else
+    int64_t lib_id = IS_INT(args[0]) ? AS_INT(args[0]) : (int64_t)AS_NUMERIC(args[0]);
+    const char* sym = AS_CSTRING(args[1]);
+    if (lib_id < 0 || lib_id >= JTS_FFI_MAX_LIBS || ffi_libs[lib_id] == NULL) {
+        native_set_last_error("ffi_func(): invalid library id %lld", (long long)lib_id);
+        fprintf(stderr, "JTS GO: ffi_func(): invalid library id %lld\n", (long long)lib_id);
+        return false;
+    }
+    int slot = -1;
+    for (int i = 0; i < JTS_FFI_MAX_FUNCS; i++) if (ffi_funcs[i] == NULL) { slot = i; break; }
+    if (slot < 0) {
+        native_set_last_error("ffi_func(): too many resolved functions");
+        fprintf(stderr, "JTS GO: ffi_func(): too many resolved functions\n");
+        return false;
+    }
+    void* fn;
+#if defined(_WIN32)
+    fn = (void*)GetProcAddress((HMODULE)ffi_libs[lib_id], sym);
+#else
+    fn = dlsym(ffi_libs[lib_id], sym);
+#endif
+    if (fn == NULL) {
+        native_set_last_error("ffi_func(): cannot find symbol '%s'", sym);
+        fprintf(stderr, "JTS GO: ffi_func(): cannot find symbol '%s'\n", sym);
+        return false;
+    }
+    ffi_funcs[slot] = fn;
+    ffi_func_lib[slot] = (int)lib_id;
+    *result = INT_VAL(slot);
+    return true;
+#endif
+}
+
+static bool native_ffi_call_i(int arg_count, Value* args, Value* result) {
+    if (arg_count < 1 || arg_count > 5) { fprintf(stderr, "JTS GO: ffi_call_i() expects (func id[, a1, a2, a3, a4])\n"); return false; }
+#ifdef __EMSCRIPTEN__
+    (void)result;
+    native_set_last_error("FFI is not available in the browser build");
+    fprintf(stderr, "JTS GO: FFI is not available in the browser build\n");
+    return false;
+#else
+    void* fnptr;
+    if (!ffi_get_func(arg_count, args, &fnptr, "ffi_call_i")) return false;
+    int64_t a[4] = {0, 0, 0, 0};
+    for (int i = 1; i < arg_count && i < 5; i++) a[i - 1] = ffi_arg_value(args[i]);
+    typedef int64_t (*FfiFnI)(int64_t, int64_t, int64_t, int64_t);
+    int64_t ret = ((FfiFnI)fnptr)(a[0], a[1], a[2], a[3]);
+    *result = INT_VAL(ret);
+    return true;
+#endif
+}
+
+static bool native_ffi_call_s(int arg_count, Value* args, Value* result) {
+    if (arg_count < 1 || arg_count > 5) { fprintf(stderr, "JTS GO: ffi_call_s() expects (func id[, a1, a2, a3, a4])\n"); return false; }
+#ifdef __EMSCRIPTEN__
+    (void)result;
+    native_set_last_error("FFI is not available in the browser build");
+    fprintf(stderr, "JTS GO: FFI is not available in the browser build\n");
+    return false;
+#else
+    void* fnptr;
+    if (!ffi_get_func(arg_count, args, &fnptr, "ffi_call_s")) return false;
+    int64_t a[4] = {0, 0, 0, 0};
+    for (int i = 1; i < arg_count && i < 5; i++) a[i - 1] = ffi_arg_value(args[i]);
+    typedef const char* (*FfiFnS)(int64_t, int64_t, int64_t, int64_t);
+    const char* ret = ((FfiFnS)fnptr)(a[0], a[1], a[2], a[3]);
+    if (ret == NULL) *result = VOID_VAL;
+    else *result = OBJ_VAL(copy_string(ret, (int)strlen(ret)));
+    return true;
+#endif
+}
+
+static bool native_ffi_free(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) { fprintf(stderr, "JTS GO: ffi_free() expects 1 library id argument\n"); return false; }
+#ifdef __EMSCRIPTEN__
+    (void)result;
+    native_set_last_error("FFI is not available in the browser build");
+    fprintf(stderr, "JTS GO: FFI is not available in the browser build\n");
+    return false;
+#else
+    int64_t lib_id = IS_INT(args[0]) ? AS_INT(args[0]) : (int64_t)AS_NUMERIC(args[0]);
+    if (lib_id < 0 || lib_id >= JTS_FFI_MAX_LIBS || ffi_libs[lib_id] == NULL) {
+        native_set_last_error("ffi_free(): invalid library id %lld", (long long)lib_id);
+        fprintf(stderr, "JTS GO: ffi_free(): invalid library id %lld\n", (long long)lib_id);
+        return false;
+    }
+    for (int i = 0; i < JTS_FFI_MAX_FUNCS; i++) {
+        if (ffi_func_lib[i] == (int)lib_id) { ffi_funcs[i] = NULL; ffi_func_lib[i] = -1; }
+    }
+#if defined(_WIN32)
+    FreeLibrary((HMODULE)ffi_libs[lib_id]);
+#else
+    dlclose(ffi_libs[lib_id]);
+#endif
+    ffi_libs[lib_id] = NULL;
+    *result = BOOL_VAL(true);
+    return true;
+#endif
+}
+
 typedef struct {
     const char* name;
     int arity;
@@ -3095,6 +3457,19 @@ static NativeDef native_functions[] = {
     {"bring_scroll", 1, native_bring_scroll},
     // Generator
     {"next", 1, native_next},
+    {"list_dir", 1, native_list_dir},
+    {"is_dir", 1, native_is_dir},
+    {"path_exists", 1, native_path_exists},
+    {"make_dir", 1, native_make_dir},
+    {"remove_path", 1, native_remove_path},
+    {"file_size", 1, native_file_size},
+    {"time_ms", 0, native_time_ms},
+    {"clock_ms", 0, native_clock_ms},
+    {"ffi_load", 1, native_ffi_load},
+    {"ffi_func", 2, native_ffi_func},
+    {"ffi_call_i", -1, native_ffi_call_i},
+    {"ffi_call_s", -1, native_ffi_call_s},
+    {"ffi_free", 1, native_ffi_free},
     {NULL,     0, NULL}
 };
 

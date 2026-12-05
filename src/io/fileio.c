@@ -178,23 +178,14 @@ static bool read_chunk_data(FILE* file, Chunk* chunk) {
     return true;
 }
 
-bool load_bytecode(Chunk* chunk, const char* path) {
-    FILE* file = fopen(path, "rb");
-    if (file == NULL) {
-        fprintf(stderr, "JTS GO: Could not open bytecode file '%s'\n", path);
-        return false;
-    }
-
+bool load_bytecode_stream(FILE* file, Chunk* chunk) {
     uint32_t magic;
-    if (fread(&magic, sizeof(uint32_t), 1, file) != 1) { fclose(file); return false; }
+    if (fread(&magic, sizeof(uint32_t), 1, file) != 1) return false;
     if (magic == JBC_MAGIC_V2) {
-        bool ok = read_chunk_data(file, chunk);
-        fclose(file);
-        return ok;
+        return read_chunk_data(file, chunk);
     }
     if (magic != JBC_MAGIC_V1) {
-        fprintf(stderr, "JTS GO: '%s' is not a valid JTS GO bytecode file\n", path);
-        fclose(file);
+        fprintf(stderr, "JTS GO: not a valid JTS GO bytecode file\n");
         return false;
     }
 
@@ -259,6 +250,16 @@ bool load_bytecode(Chunk* chunk, const char* path) {
     fread(chunk->code, sizeof(uint8_t), code_count, file);
     fread(chunk->lines, sizeof(int), code_count, file);
 
-    fclose(file);
     return true;
+}
+
+bool load_bytecode(Chunk* chunk, const char* path) {
+    FILE* file = fopen(path, "rb");
+    if (file == NULL) {
+        fprintf(stderr, "JTS GO: Could not open bytecode file '%s'\n", path);
+        return false;
+    }
+    bool ok = load_bytecode_stream(file, chunk);
+    fclose(file);
+    return ok;
 }
