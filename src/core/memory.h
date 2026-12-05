@@ -2,6 +2,7 @@
 #define jts_memory_h
 
 #include "common.h"
+#include "core/value.h"
 
 #define ALLOCATE(type, count) \
     (type*)reallocate(NULL, 0, sizeof(type) * (count))
@@ -20,5 +21,6 @@ void* reallocate(void* pointer, size_t old_size, size_t new_size);
 void free_objects(void);
 void collect_garbage(void);
 bool jts_memory_pressure(void);
+void jts_gc_mark_value(Value value);
 
 #endif

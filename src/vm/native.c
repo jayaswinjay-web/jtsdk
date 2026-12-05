@@ -20,6 +20,8 @@ typedef int socklen_t;
 #define GET_CWD _getcwd
 #define STRCASECMP _stricmp
 #elif !defined(__EMSCRIPTEN__)
+#include <pthread.h>
+#include <sched.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <unistd.h>
@@ -2882,6 +2884,8 @@ static bool native_now(int arg_count, Value* args, Value* result) {
 static bool native_sleep(int arg_count, Value* args, Value* result) {
     if (arg_count != 1 || !IS_NUMERIC(args[0])) { fprintf(stderr, "JTS GO: sleep() expects 1 number argument\n"); return false; }
     double secs = AS_NUMERIC(args[0]);
+    /* Release the VM lock while sleeping so worker threads can run. */
+    int saved_lock = vm_release_all();
 #ifdef _WIN32
     Sleep((DWORD)(secs * 1000));
 #else
@@ -2890,6 +2894,7 @@ static bool native_sleep(int arg_count, Value* args, Value* result) {
     ts.tv_nsec = (long)((secs - (double)ts.tv_sec) * 1000000000);
     nanosleep(&ts, NULL);
 #endif
+    vm_reacquire_all(saved_lock);
     *result = VOID_VAL;
     return true;
 }
@@ -3373,6 +3378,269 @@ static bool native_error_message(int arg_count, Value* args, Value* result) {
     return true;
 }
 
+/* ---- Atomics: shared int64 cells safe to update from any thread.
+   Implemented with platform atomic builtins (no <stdatomic.h>, which
+   MSVC does not enable): Interlocked* on Windows, __atomic_* elsewhere. ---- */
+#define JTS_MAX_ATOMICS 256
+static int64_t jts_atomics[JTS_MAX_ATOMICS];
+static bool jts_atomic_used[JTS_MAX_ATOMICS];
+
+static int64_t jts_atomic_load64(int64_t* cell) {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    return InterlockedExchangeAdd64(cell, 0);
+#else
+    return __atomic_load_n(cell, __ATOMIC_SEQ_CST);
+#endif
+}
+static void jts_atomic_store64(int64_t* cell, int64_t v) {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    InterlockedExchange64(cell, v);
+#else
+    __atomic_store_n(cell, v, __ATOMIC_SEQ_CST);
+#endif
+}
+static int64_t jts_atomic_add64(int64_t* cell, int64_t delta) {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    return InterlockedExchangeAdd64(cell, delta);
+#else
+    return __atomic_fetch_add(cell, delta, __ATOMIC_SEQ_CST);
+#endif
+}
+
+static bool jts_atomic_slot(Value v, const char* fname, int* out) {
+    if (!IS_NUMERIC(v)) {
+        native_set_last_error("%s() expects an atomic id number", fname);
+        fprintf(stderr, "JTS GO: %s() expects an atomic id number\n", fname);
+        return false;
+    }
+    int64_t id = IS_INT(v) ? AS_INT(v) : (int64_t)AS_NUMERIC(v);
+    if (id < 0 || id >= JTS_MAX_ATOMICS || !jts_atomic_used[id]) {
+        native_set_last_error("%s(): invalid atomic id %lld", fname, (long long)id);
+        fprintf(stderr, "JTS GO: %s(): invalid atomic id %lld\n", fname, (long long)id);
+        return false;
+    }
+    *out = (int)id;
+    return true;
+}
+
+static int64_t jts_value_to_int64(Value v) {
+    if (IS_INT(v)) return AS_INT(v);
+    if (IS_NUMERIC(v)) return (int64_t)AS_NUMERIC(v);
+    if (IS_BOOL(v)) return AS_BOOL(v) ? 1 : 0;
+    return 0;
+}
+
+static bool native_atomic_new(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1) { fprintf(stderr, "JTS GO: atomic_new() expects 1 argument\n"); return false; }
+    int slot = -1;
+    for (int i = 0; i < JTS_MAX_ATOMICS; i++) if (!jts_atomic_used[i]) { slot = i; break; }
+    if (slot < 0) {
+        native_set_last_error("atomic_new(): too many atomics");
+        fprintf(stderr, "JTS GO: atomic_new(): too many atomics\n");
+        return false;
+    }
+    jts_atomic_store64(&jts_atomics[slot], jts_value_to_int64(args[0]));
+    jts_atomic_used[slot] = true;
+    *result = INT_VAL(slot);
+    return true;
+}
+
+static bool native_atomic_get(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1) { fprintf(stderr, "JTS GO: atomic_get() expects 1 argument\n"); return false; }
+    int id; if (!jts_atomic_slot(args[0], "atomic_get", &id)) return false;
+    *result = INT_VAL(jts_atomic_load64(&jts_atomics[id]));
+    return true;
+}
+
+static bool native_atomic_set(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: atomic_set() expects 2 arguments\n"); return false; }
+    int id; if (!jts_atomic_slot(args[0], "atomic_set", &id)) return false;
+    int64_t v = jts_value_to_int64(args[1]);
+    jts_atomic_store64(&jts_atomics[id], v);
+    *result = INT_VAL(v);
+    return true;
+}
+
+static bool native_atomic_add(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: atomic_add() expects 2 arguments\n"); return false; }
+    int id; if (!jts_atomic_slot(args[0], "atomic_add", &id)) return false;
+    int64_t delta = jts_value_to_int64(args[1]);
+    *result = INT_VAL(jts_atomic_add64(&jts_atomics[id], delta) + delta);
+    return true;
+}
+
+static bool native_atomic_inc(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1) { fprintf(stderr, "JTS GO: atomic_inc() expects 1 argument\n"); return false; }
+    int id; if (!jts_atomic_slot(args[0], "atomic_inc", &id)) return false;
+    *result = INT_VAL(jts_atomic_add64(&jts_atomics[id], 1) + 1);
+    return true;
+}
+
+static bool native_atomic_dec(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1) { fprintf(stderr, "JTS GO: atomic_dec() expects 1 argument\n"); return false; }
+    int id; if (!jts_atomic_slot(args[0], "atomic_dec", &id)) return false;
+    *result = INT_VAL(jts_atomic_add64(&jts_atomics[id], -1) - 1);
+    return true;
+}
+
+/* ---- Threads (GIL-style): worker OS threads run JTS code only while
+   holding the VM lock (see vm.c). The lock is released by sleep(),
+   thread_yield() and thread_join(), so workers progress at those
+   points. In the browser build spawn runs the task synchronously. ---- */
+#define JTS_MAX_THREADS 32
+
+typedef struct {
+    Value closure;
+    Value* args;
+    int arg_count;
+    Value result;
+    bool has_result;
+    bool active;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    HANDLE handle;
+#elif !defined(__EMSCRIPTEN__)
+    pthread_t pthread_handle;
+#endif
+} JtsThreadSlot;
+
+static JtsThreadSlot jts_threads[JTS_MAX_THREADS];
+
+void jts_gc_mark_extra(void) {
+    for (int i = 0; i < JTS_MAX_THREADS; i++) {
+        if (!jts_threads[i].active) continue;
+        jts_gc_mark_value(jts_threads[i].closure);
+        for (int a = 0; a < jts_threads[i].arg_count; a++) {
+            jts_gc_mark_value(jts_threads[i].args[a]);
+        }
+        if (jts_threads[i].has_result) jts_gc_mark_value(jts_threads[i].result);
+    }
+}
+
+static void jts_thread_run_slot(int slot) {
+    JtsThreadSlot* s = &jts_threads[slot];
+    vm_lock();
+    Value out = VOID_VAL;
+    bool ok = vm_invoke_with_args(s->closure, s->args, s->arg_count, &out);
+    if (ok) {
+        s->result = out;
+        s->has_result = true;
+    }
+    vm_unlock();
+}
+
+#ifndef __EMSCRIPTEN__
+#if defined(_WIN32)
+static DWORD WINAPI jts_thread_runner_win(LPVOID param) {
+    jts_thread_run_slot((int)(intptr_t)param);
+    return 0;
+}
+#else
+static void* jts_thread_runner_posix(void* param) {
+    jts_thread_run_slot((int)(intptr_t)param);
+    return NULL;
+}
+#endif
+#endif
+
+static bool native_thread_spawn(int arg_count, Value* args, Value* result) {
+    if (arg_count < 1) { fprintf(stderr, "JTS GO: thread_spawn() expects (function[, args...])\n"); return false; }
+    if (!IS_CLOSURE(args[0]) && !IS_FUNCTION(args[0])) {
+        native_set_last_error("thread_spawn() expects a JTS function as first argument");
+        fprintf(stderr, "JTS GO: thread_spawn() expects a JTS function as first argument\n");
+        return false;
+    }
+    int slot = -1;
+    for (int i = 0; i < JTS_MAX_THREADS; i++) if (!jts_threads[i].active) { slot = i; break; }
+    if (slot < 0) {
+        native_set_last_error("thread_spawn(): too many threads");
+        fprintf(stderr, "JTS GO: thread_spawn(): too many threads\n");
+        return false;
+    }
+    JtsThreadSlot* s = &jts_threads[slot];
+    s->closure = args[0];
+    s->arg_count = arg_count - 1;
+    s->args = NULL;
+    if (s->arg_count > 0) {
+        s->args = (Value*)malloc(sizeof(Value) * (size_t)s->arg_count);
+        if (s->args == NULL) {
+            native_set_last_error("thread_spawn(): out of memory");
+            fprintf(stderr, "JTS GO: thread_spawn(): out of memory\n");
+            return false;
+        }
+        for (int i = 0; i < s->arg_count; i++) s->args[i] = args[i + 1];
+    }
+    s->result = VOID_VAL;
+    s->has_result = false;
+    s->active = true;
+#ifdef __EMSCRIPTEN__
+    /* No OS threads in the browser: run the task now, join returns its result. */
+    jts_thread_run_slot(slot);
+#else
+#if defined(_WIN32)
+    s->handle = CreateThread(NULL, 0, jts_thread_runner_win, (LPVOID)(intptr_t)slot, 0, NULL);
+    if (s->handle == NULL) {
+        native_set_last_error("thread_spawn(): failed to create OS thread");
+        fprintf(stderr, "JTS GO: thread_spawn(): failed to create OS thread\n");
+        free(s->args); s->args = NULL; s->active = false;
+        return false;
+    }
+#else
+    if (pthread_create(&s->pthread_handle, NULL, jts_thread_runner_posix, (void*)(intptr_t)slot) != 0) {
+        native_set_last_error("thread_spawn(): failed to create OS thread");
+        fprintf(stderr, "JTS GO: thread_spawn(): failed to create OS thread\n");
+        free(s->args); s->args = NULL; s->active = false;
+        return false;
+    }
+#endif
+#endif
+    *result = INT_VAL(slot);
+    return true;
+}
+
+static bool native_thread_join(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) { fprintf(stderr, "JTS GO: thread_join() expects 1 thread id argument\n"); return false; }
+    int64_t id = IS_INT(args[0]) ? AS_INT(args[0]) : (int64_t)AS_NUMERIC(args[0]);
+    if (id < 0 || id >= JTS_MAX_THREADS || !jts_threads[id].active) {
+        native_set_last_error("thread_join(): invalid or already-joined thread id %lld", (long long)id);
+        fprintf(stderr, "JTS GO: thread_join(): invalid or already-joined thread id %lld\n", (long long)id);
+        return false;
+    }
+    JtsThreadSlot* s = &jts_threads[id];
+#ifndef __EMSCRIPTEN__
+    int saved_lock = vm_release_all();
+#if defined(_WIN32)
+    WaitForSingleObject(s->handle, INFINITE);
+    CloseHandle(s->handle);
+    s->handle = NULL;
+#else
+    pthread_join(s->pthread_handle, NULL);
+#endif
+    vm_reacquire_all(saved_lock);
+#endif
+    *result = s->has_result ? s->result : VOID_VAL;
+    free(s->args);
+    s->args = NULL;
+    s->arg_count = 0;
+    s->closure = VOID_VAL;
+    s->result = VOID_VAL;
+    s->has_result = false;
+    s->active = false;
+    return true;
+}
+
+static bool native_thread_yield(int arg_count, Value* args, Value* result) {
+    if (arg_count != 0) { fprintf(stderr, "JTS GO: thread_yield() expects 0 arguments\n"); return false; }
+    int saved_lock = vm_release_all();
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    SwitchToThread();
+#elif !defined(__EMSCRIPTEN__)
+    sched_yield();
+#endif
+    vm_reacquire_all(saved_lock);
+    *result = VOID_VAL;
+    return true;
+}
+
 typedef struct {
     const char* name;
     int arity;
@@ -3522,6 +3790,15 @@ static NativeDef native_functions[] = {
     {"error_new", 2, native_error_new},
     {"error_type", 1, native_error_type},
     {"error_message", 1, native_error_message},
+    {"atomic_new", 1, native_atomic_new},
+    {"atomic_get", 1, native_atomic_get},
+    {"atomic_set", 2, native_atomic_set},
+    {"atomic_add", 2, native_atomic_add},
+    {"atomic_inc", 1, native_atomic_inc},
+    {"atomic_dec", 1, native_atomic_dec},
+    {"thread_spawn", -1, native_thread_spawn},
+    {"thread_join", 1, native_thread_join},
+    {"thread_yield", 0, native_thread_yield},
     {NULL,     0, NULL}
 };
 

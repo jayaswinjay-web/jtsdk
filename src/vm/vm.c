@@ -13,7 +13,80 @@
 #include "vm/debug.h"
 #endif
 
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <windows.h>
+#elif !defined(__EMSCRIPTEN__)
+#include <pthread.h>
+#endif
+
 VM vm;
+
+/* --- VM serialization lock (GIL-style) ---
+   The VM is a single global state. OS threads (thread_spawn) execute
+   JTS code only while holding this recursive lock; the running thread
+   releases it in sleep/thread_yield/thread_join so other threads can
+   progress. In the browser build there are no OS threads (spawn runs
+   synchronously) and the lock is a no-op counter. */
+static _Thread_local int vm_tls_depth = 0;
+
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+static CRITICAL_SECTION vm_cs;
+static volatile LONG vm_cs_state = 0; /* 0=uninit 1=initting 2=ready */
+static void vm_cs_ensure(void) {
+    for (;;) {
+        LONG st = InterlockedCompareExchange(&vm_cs_state, 0, 0);
+        if (st == 2) return;
+        if (st == 0 && InterlockedCompareExchange(&vm_cs_state, 1, 0) == 0) {
+            InitializeCriticalSection(&vm_cs);
+            InterlockedExchange(&vm_cs_state, 2);
+            return;
+        }
+        Sleep(0);
+    }
+}
+static void vm_mutex_lock(void) { vm_cs_ensure(); EnterCriticalSection(&vm_cs); }
+static void vm_mutex_unlock(void) { LeaveCriticalSection(&vm_cs); }
+#elif !defined(__EMSCRIPTEN__)
+static pthread_mutex_t vm_mutex;
+static pthread_once_t vm_mutex_once = PTHREAD_ONCE_INIT;
+static void vm_mutex_once_init(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&vm_mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+static void vm_mutex_lock(void) {
+    pthread_once(&vm_mutex_once, vm_mutex_once_init);
+    pthread_mutex_lock(&vm_mutex);
+}
+static void vm_mutex_unlock(void) { pthread_mutex_unlock(&vm_mutex); }
+#endif
+
+void vm_lock(void) {
+#ifndef __EMSCRIPTEN__
+    vm_mutex_lock();
+#endif
+    vm_tls_depth++;
+}
+
+void vm_unlock(void) {
+    if (vm_tls_depth <= 0) return;
+    vm_tls_depth--;
+#ifndef __EMSCRIPTEN__
+    vm_mutex_unlock();
+#endif
+}
+
+int vm_release_all(void) {
+    int saved = vm_tls_depth;
+    while (vm_tls_depth > 0) vm_unlock();
+    return saved;
+}
+
+void vm_reacquire_all(int saved) {
+    while (vm_tls_depth < saved) vm_lock();
+}
 
 void vm_set_dirs(const char* program_dir, const char* install_dir) {
     static char pd[1024];
@@ -48,7 +121,7 @@ void init_vm(void) {
     init_table(&vm.scrolls_loaded);
     vm.objects = NULL;
     vm.open_upvalues = NULL;
-    vm.callback_boundary = -1;
+    vm.callback_boundary_count = 0;
     register_native_functions();
 
     vm.debug_enabled = false;
@@ -88,6 +161,8 @@ void init_vm(void) {
         "time_ms", "clock_ms",
         "ffi_load", "ffi_func", "ffi_call_i", "ffi_call_s", "ffi_free",
         "error_new", "error_type", "error_message",
+        "atomic_new", "atomic_get", "atomic_set", "atomic_add", "atomic_inc", "atomic_dec",
+        "thread_spawn", "thread_join", "thread_yield",
         "next",
         "win", "btn", "lbl", "txt", "on", "show", "set_text", "get_text",
         "http_body",
@@ -535,7 +610,7 @@ int vm_get_source_length(void) {
     return frame->function->chunk.source_length;
 }
 
-static InterpretResult run(void) {
+static InterpretResult run_inner(void) {
     CallFrame* frame = &vm.frames[vm.frame_count - 1];
 
 #define READ_BYTE() (*frame->ip++)
@@ -2056,8 +2131,9 @@ static InterpretResult run(void) {
             }
             
             vm.frame_count--;
-            if (vm.frame_count == vm.callback_boundary) {
-                vm.callback_boundary = -1;
+            if (vm.callback_boundary_count > 0 &&
+                vm.frame_count == vm.callback_boundaries[vm.callback_boundary_count - 1]) {
+                vm.callback_boundary_count--;
                 vm.callback_result = result;
                 pop();
                 return INTERPRET_OK;
@@ -2081,6 +2157,13 @@ static InterpretResult run(void) {
 #undef READ_CONSTANT
 #undef READ_STRING
 #undef BINARY_OP
+}
+
+static InterpretResult run(void) {
+    vm_lock();
+    InterpretResult result = run_inner();
+    vm_unlock();
+    return result;
 }
 
 InterpretResult interpret(const char* source) {
@@ -2157,28 +2240,30 @@ bool vm_call(Value func, int arg_count) {
 bool vm_invoke_callback(Value func, int arg_count) {
     Value* saved_top = vm.stack_top;
     int saved_frame_count = vm.frame_count;
-    vm.callback_boundary = saved_frame_count;
+    int saved_boundary_count = vm.callback_boundary_count;
+    if (vm.callback_boundary_count < 32) vm.callback_boundaries[vm.callback_boundary_count++] = saved_frame_count;
 
     push(func);
     if (!call(func, arg_count)) {
         if (last_call_error[0] != '\0') fprintf(stderr, "%s\n", last_call_error);
         vm.stack_top = saved_top;
         vm.frame_count = saved_frame_count;
-        vm.callback_boundary = -1;
+        vm.callback_boundary_count = saved_boundary_count;
         return false;
     }
 
     InterpretResult result = run();
     vm.stack_top = saved_top;
     vm.frame_count = saved_frame_count;
-    vm.callback_boundary = -1;
+    vm.callback_boundary_count = saved_boundary_count;
     return result == INTERPRET_OK;
 }
 
 bool vm_invoke_http(Value func, int arg_count, Value* out_result) {
     Value* saved_top = vm.stack_top;
     int saved_frame_count = vm.frame_count;
-    vm.callback_boundary = saved_frame_count;
+    int saved_boundary_count = vm.callback_boundary_count;
+    if (vm.callback_boundary_count < 32) vm.callback_boundaries[vm.callback_boundary_count++] = saved_frame_count;
     vm.callback_result = VOID_VAL;
 
     push(func);
@@ -2186,7 +2271,7 @@ bool vm_invoke_http(Value func, int arg_count, Value* out_result) {
         if (last_call_error[0] != '\0') fprintf(stderr, "%s\n", last_call_error);
         vm.stack_top = saved_top;
         vm.frame_count = saved_frame_count;
-        vm.callback_boundary = -1;
+        vm.callback_boundary_count = saved_boundary_count;
         return false;
     }
 
@@ -2194,7 +2279,32 @@ bool vm_invoke_http(Value func, int arg_count, Value* out_result) {
     *out_result = vm.callback_result;
     vm.stack_top = saved_top;
     vm.frame_count = saved_frame_count;
-    vm.callback_boundary = -1;
+    vm.callback_boundary_count = saved_boundary_count;
+    return result == INTERPRET_OK;
+}
+
+bool vm_invoke_with_args(Value func, Value* args, int arg_count, Value* out_result) {
+    Value* saved_top = vm.stack_top;
+    int saved_frame_count = vm.frame_count;
+    int saved_boundary_count = vm.callback_boundary_count;
+    if (vm.callback_boundary_count < 32) vm.callback_boundaries[vm.callback_boundary_count++] = saved_frame_count;
+    vm.callback_result = VOID_VAL;
+
+    push(func);
+    for (int i = 0; i < arg_count; i++) push(args[i]);
+    if (!call(func, arg_count)) {
+        if (last_call_error[0] != '\0') fprintf(stderr, "%s\n", last_call_error);
+        vm.stack_top = saved_top;
+        vm.frame_count = saved_frame_count;
+        vm.callback_boundary_count = saved_boundary_count;
+        return false;
+    }
+
+    InterpretResult result = run();
+    if (out_result != NULL) *out_result = vm.callback_result;
+    vm.stack_top = saved_top;
+    vm.frame_count = saved_frame_count;
+    vm.callback_boundary_count = saved_boundary_count;
     return result == INTERPRET_OK;
 }
 

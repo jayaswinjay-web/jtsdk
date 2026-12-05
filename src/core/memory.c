@@ -141,6 +141,10 @@ static void mark_value(Value value) {
     if (IS_OBJ(value)) gray_push(AS_OBJ(value));
 }
 
+void jts_gc_mark_value(Value value) {
+    mark_value(value);
+}
+
 static void mark_table(Table* table) {
     if (table == NULL || table->entries == NULL) return;
     for (int i = 0; i < table->capacity; i++) {
@@ -181,6 +185,7 @@ void collect_garbage(void) {
         gray_push((Obj*)upv);
     }
     mark_value(vm.callback_result);
+    jts_gc_mark_extra();
 
     /* Trace reachable objects. */
     while (gray_count > 0) {

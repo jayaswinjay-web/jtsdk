@@ -59,7 +59,8 @@ typedef struct {
     ExceptionHandler handlers[MAX_EXCEPTION_HANDLERS];
     int handler_count;
 
-    int callback_boundary;
+    int callback_boundaries[32];
+    int callback_boundary_count;
     Value callback_result;
 
     const char* program_dir;
@@ -117,4 +118,10 @@ int vm_get_source_length(void);
 InterpretResult vm_resume_generator(ObjGenerator* generator);
 bool vm_invoke_callback(Value func, int arg_count);
 bool vm_invoke_http(Value func, int arg_count, Value* out_result);
+bool vm_invoke_with_args(Value func, Value* args, int arg_count, Value* out_result);
+void vm_lock(void);
+void vm_unlock(void);
+int vm_release_all(void);
+void vm_reacquire_all(int saved);
+void jts_gc_mark_extra(void);
 #endif
