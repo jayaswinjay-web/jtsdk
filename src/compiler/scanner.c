@@ -142,7 +142,10 @@ static JtsTokenType identifier_type(Scanner* scanner) {
         case 'd':
             if (scanner->current - scanner->start > 1) {
                 switch (scanner->start[1]) {
-                    case 'e': return check_keyword(scanner, 2, 1, "l", TOKEN_DEL);
+                    case 'e':
+                        if (scanner->current - scanner->start > 2 && scanner->start[2] == 'f')
+                            return check_keyword(scanner, 3, 2, "er", TOKEN_DEFER);
+                        return check_keyword(scanner, 2, 1, "l", TOKEN_DEL);
                 }
             }
             break;

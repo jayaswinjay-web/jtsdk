@@ -174,6 +174,8 @@ void collect_garbage(void) {
         if (vm.frames[i].closure != NULL) gray_push((Obj*)vm.frames[i].closure);
         if (vm.frames[i].function != NULL) gray_push((Obj*)vm.frames[i].function);
         if (vm.frames[i].generator != NULL) gray_push((Obj*)vm.frames[i].generator);
+        for (int d = 0; d < vm.frames[i].defer_count; d++) mark_value(vm.frames[i].defers[d].closure);
+        if (vm.frames[i].has_pending_return) mark_value(vm.frames[i].pending_result);
     }
     for (ObjUpvalue* upv = vm.open_upvalues; upv != NULL; upv = upv->next) {
         gray_push((Obj*)upv);

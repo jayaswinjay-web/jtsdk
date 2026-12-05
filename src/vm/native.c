@@ -3324,6 +3324,55 @@ static bool native_ffi_free(int arg_count, Value* args, Value* result) {
 #endif
 }
 
+/* ---- Typed errors: error_new(type, message) builds a dict error value
+   {"type": ..., "message": ...} to throw/catch; error_type/error_message
+   also work on plain string errors (type "RuntimeError"). ---- */
+static bool native_error_new(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2 || !IS_STRING(args[0]) || !IS_STRING(args[1])) {
+        fprintf(stderr, "JTS GO: error_new() expects (type string, message string)\n");
+        return false;
+    }
+    ObjDict* dict = new_dict();
+    dict_set(dict, copy_string("type", 4), args[0]);
+    dict_set(dict, copy_string("message", 7), args[1]);
+    *result = OBJ_VAL(dict);
+    return true;
+}
+
+static bool native_error_type(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1) { fprintf(stderr, "JTS GO: error_type() expects 1 argument\n"); return false; }
+    if (IS_DICT(args[0])) {
+        Value t;
+        if (dict_get(AS_DICT(args[0]), copy_string("type", 4), &t) && IS_STRING(t)) {
+            *result = t;
+            return true;
+        }
+    }
+    if (IS_STRING(args[0])) {
+        *result = OBJ_VAL(copy_string("RuntimeError", 12));
+        return true;
+    }
+    *result = OBJ_VAL(copy_string("Error", 5));
+    return true;
+}
+
+static bool native_error_message(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1) { fprintf(stderr, "JTS GO: error_message() expects 1 argument\n"); return false; }
+    if (IS_DICT(args[0])) {
+        Value m;
+        if (dict_get(AS_DICT(args[0]), copy_string("message", 7), &m)) {
+            *result = m;
+            return true;
+        }
+    }
+    if (IS_STRING(args[0])) {
+        *result = args[0];
+        return true;
+    }
+    *result = OBJ_VAL(value_to_display_string(args[0]));
+    return true;
+}
+
 typedef struct {
     const char* name;
     int arity;
@@ -3470,6 +3519,9 @@ static NativeDef native_functions[] = {
     {"ffi_call_i", -1, native_ffi_call_i},
     {"ffi_call_s", -1, native_ffi_call_s},
     {"ffi_free", 1, native_ffi_free},
+    {"error_new", 2, native_error_new},
+    {"error_type", 1, native_error_type},
+    {"error_message", 1, native_error_message},
     {NULL,     0, NULL}
 };
 

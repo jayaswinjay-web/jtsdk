@@ -153,9 +153,11 @@ static void emit_constant(Compiler* compiler, Value value) {
 
 static void begin_scope(Compiler* compiler) {
     compiler->scope_depth++;
+    emit_byte(compiler, OP_SCOPE_ENTER);
 }
 
 static void end_scope(Compiler* compiler) {
+    emit_byte(compiler, OP_SCOPE_EXIT_RUN);
     compiler->scope_depth--;
     while (compiler->local_count > 0 &&
            compiler->locals[compiler->local_count - 1].depth > compiler->scope_depth) {
@@ -1037,6 +1039,58 @@ static void statement(Compiler* compiler) {
     } else if (match(compiler, TOKEN_THROW)) {
         expression(compiler);
         emit_byte(compiler, OP_THROW);
+    } else if (match(compiler, TOKEN_DEFER)) {
+        /* defer <statement>: compile the statement as a 0-arg closure thunk
+           and register it with OP_DEFER to run at the end of the enclosing
+           scope (LIFO), or at function return if the scope is exited early. */
+        Compiler fn_compiler;
+        fn_compiler.parent = compiler;
+        fn_compiler.scanner = compiler->scanner;
+        fn_compiler.had_error = false;
+        fn_compiler.panic_mode = false;
+        fn_compiler.has_yield = false;
+        fn_compiler.assign_created_local = false;
+        fn_compiler.detect_hoists = false;
+        fn_compiler.hoist_count = 0;
+        fn_compiler.local_count = 0;
+        fn_compiler.scope_depth = 0;
+        fn_compiler.upvalue_count = 0;
+        fn_compiler.function_type = TYPE_FUNCTION;
+        fn_compiler.current = compiler->current;
+        fn_compiler.previous = compiler->previous;
+        fn_compiler.has_superclass = compiler->has_superclass;
+        fn_compiler.superclass_name = compiler->superclass_name;
+        fn_compiler.function = new_function();
+        fn_compiler.function->name = NULL;
+        Chunk* dchunk = current_chunk(&fn_compiler);
+        fn_compiler.debug_func = chunk_add_debug_func(dchunk, "<defer>", 7, 0);
+        Local* dlocal = &fn_compiler.locals[fn_compiler.local_count++];
+        dlocal->depth = 0;
+        dlocal->name.start = "";
+        dlocal->name.length = 0;
+        dlocal->is_captured = false;
+        begin_scope(&fn_compiler);
+        if (fn_compiler.current.type == TOKEN_NEWLINE) {
+            advance(&fn_compiler);
+        }
+        declaration(&fn_compiler);
+        emit_return(&fn_compiler);
+        end_scope(&fn_compiler);
+        ObjFunction* deferred_fn = fn_compiler.function;
+        deferred_fn->upvalue_count = fn_compiler.upvalue_count;
+        compiler->had_error = fn_compiler.had_error;
+        compiler->current = fn_compiler.current;
+        compiler->previous = fn_compiler.previous;
+        if (!fn_compiler.had_error) {
+            uint8_t constant = make_constant(compiler, OBJ_VAL(deferred_fn));
+            emit_bytes(compiler, OP_CLOSURE, constant);
+            emit_byte(compiler, (uint8_t)fn_compiler.upvalue_count);
+            for (int i = 0; i < fn_compiler.upvalue_count; i++) {
+                emit_byte(compiler, (uint8_t)(fn_compiler.upvalues[i].is_local ? 1 : 0));
+                emit_byte(compiler, fn_compiler.upvalues[i].index);
+            }
+            emit_byte(compiler, OP_DEFER);
+        }
     } else if (match(compiler, TOKEN_DEL)) {
         del_statement(compiler);
     } else if (match(compiler, TOKEN_ASSERT)) {

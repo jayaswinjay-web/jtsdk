@@ -60,6 +60,8 @@ static void print_usage(const char* program_name) {
     printf("  jts build <file.jts>           Compile to bytecode (.jbc)\n");
     printf("  jts build --exe <file.jts> [out] Build standalone executable (bytecode embedded)\n");
     printf("  jts test [dir]                 Run .jts test files in dir (default: tests)\n");
+    printf("  jts fmt <file.jts>             Format a file in place (4-space indent)\n");
+    printf("  jts lint <file.jts>            Report warnings for a file\n");
     printf("  jts <file.jts>                 Compile and run (same as run)\n");
     printf("  jts                            Interactive REPL\n");
     printf("\nOptions:\n");
@@ -478,6 +480,122 @@ static int build_exe(const char* input, const char* output_opt, const char* argv
 }
 #endif
 
+static int jts_fmt_file(const char* path) {
+    char* source = read_file(path);
+    size_t len = strlen(source);
+    char* out = (char*)malloc(len * 2 + 64);
+    if (out == NULL) { free_file(source); return 74; }
+    size_t pos = 0;
+    int level = 0;
+    size_t i = 0;
+    while (i < len) {
+        size_t line_start = i;
+        while (i < len && source[i] != '\n') i++;
+        size_t line_end = i; /* exclusive of \n */
+        if (i < len) i++; /* skip \n */
+        size_t s = line_start, e = line_end;
+        if (e > s && source[e - 1] == '\r') e--;
+        while (s < e && (source[s] == ' ' || source[s] == '\t')) s++;
+        while (e > s && (source[e - 1] == ' ' || source[e - 1] == '\t')) e--;
+        if (s >= e) {
+            out[pos++] = '\n';
+            continue;
+        }
+        char first_word[32];
+        size_t wlen = 0;
+        while (s + wlen < e && wlen < sizeof(first_word) - 1 &&
+               ((source[s + wlen] >= 'a' && source[s + wlen] <= 'z') ||
+                (source[s + wlen] >= 'A' && source[s + wlen] <= 'Z') ||
+                source[s + wlen] == '_')) {
+            first_word[wlen] = source[s + wlen];
+            wlen++;
+        }
+        first_word[wlen] = '\0';
+        bool dedent = strcmp(first_word, "end") == 0 || strcmp(first_word, "else") == 0 ||
+                      strcmp(first_word, "elif") == 0 || strcmp(first_word, "catch") == 0 ||
+                      strcmp(first_word, "finally") == 0;
+        if (dedent && level > 0) level--;
+        for (int sp = 0; sp < level * 4; sp++) out[pos++] = ' ';
+        memcpy(out + pos, source + s, e - s);
+        pos += e - s;
+        out[pos++] = '\n';
+        bool opener = strcmp(first_word, "func") == 0 || strcmp(first_word, "if") == 0 ||
+                      strcmp(first_word, "for") == 0 || strcmp(first_word, "while") == 0 ||
+                      strcmp(first_word, "try") == 0 || strcmp(first_word, "class") == 0 ||
+                      strcmp(first_word, "else") == 0 || strcmp(first_word, "elif") == 0 ||
+                      strcmp(first_word, "catch") == 0 || strcmp(first_word, "finally") == 0;
+        if (opener) level++;
+    }
+    out[pos] = '\0';
+    /* A file of only newlines etc. still gets written back normalized. */
+    FILE* f = fopen(path, "wb");
+    if (f == NULL) {
+        fprintf(stderr, "JTS GO: Cannot write '%s'\n", path);
+        free(out);
+        free_file(source);
+        return 74;
+    }
+    fwrite(out, 1, pos, f);
+    fclose(f);
+    free(out);
+    free_file(source);
+    printf("Formatted %s\n", path);
+    return 0;
+}
+
+static bool line_contains(const char* source, size_t s, size_t e, const char* needle) {
+    size_t nl = strlen(needle);
+    if (nl == 0 || e - s < nl) return false;
+    for (size_t i = s; i + nl <= e; i++) {
+        if (memcmp(source + i, needle, nl) == 0) return true;
+    }
+    return false;
+}
+
+static int jts_lint_file(const char* path) {
+    char* source = read_file(path);
+    size_t len = strlen(source);
+    int warnings = 0;
+    int line_no = 1;
+    size_t i = 0;
+    while (i < len) {
+        size_t s = i;
+        while (i < len && source[i] != '\n') i++;
+        size_t e = i; /* exclusive of \n */
+        if (i < len) i++;
+        size_t content_end = e;
+        if (content_end > s && source[content_end - 1] == '\r') content_end--;
+        if (content_end > s && (source[content_end - 1] == ' ' || source[content_end - 1] == '\t')) {
+            printf("%s:%d: warning: trailing whitespace\n", path, line_no);
+            warnings++;
+        }
+        if (s < content_end && source[s] == '\t') {
+            printf("%s:%d: warning: leading tab (prefer spaces)\n", path, line_no);
+            warnings++;
+        }
+        if (content_end - s > 100) {
+            printf("%s:%d: warning: line longer than 100 characters\n", path, line_no);
+            warnings++;
+        }
+        if (line_contains(source, s, content_end, "print(")) {
+            printf("%s:%d: warning: use say() instead of print()\n", path, line_no);
+            warnings++;
+        }
+        if (line_contains(source, s, content_end, "TODO") || line_contains(source, s, content_end, "FIXME")) {
+            printf("%s:%d: warning: TODO/FIXME marker\n", path, line_no);
+            warnings++;
+        }
+        line_no++;
+    }
+    if (len > 0 && source[len - 1] != '\n') {
+        printf("%s:%d: warning: file does not end with a newline\n", path, line_no - 1 > 0 ? line_no - 1 : 1);
+        warnings++;
+    }
+    printf("%s: %d warning(s)\n", path, warnings);
+    free_file(source);
+    return 0;
+}
+
 static int cmp_test_names(const void* a, const void* b) {
     return strcmp(*(char* const*)a, *(char* const*)b);
 }
@@ -856,7 +974,7 @@ int main(int argc, const char* argv[]) {
         bool first_is_command_or_file = false;
         if (argc > 1) {
             const char* a1 = argv[1];
-            const char* commands[] = {"init", "new", "run", "build", "test",
+            const char* commands[] = {"init", "new", "run", "build", "test", "fmt", "lint",
                 "--help", "-h", "--version", "-v", "--update", "-u", "--debug", NULL};
             for (int c = 0; commands[c] != NULL; c++) {
                 if (strcmp(a1, commands[c]) == 0) first_is_command_or_file = true;
@@ -933,6 +1051,16 @@ int main(int argc, const char* argv[]) {
                 fprintf(stderr, "Usage: jts run <file.jts> [args...]\n");
                 return 1;
             }
+        }
+        if (strcmp(argv[i], "fmt") == 0) {
+            if (i + 1 < argc) return jts_fmt_file(argv[++i]);
+            fprintf(stderr, "Usage: jts fmt <file.jts>\n");
+            return 1;
+        }
+        if (strcmp(argv[i], "lint") == 0) {
+            if (i + 1 < argc) return jts_lint_file(argv[++i]);
+            fprintf(stderr, "Usage: jts lint <file.jts>\n");
+            return 1;
         }
         if (strcmp(argv[i], "test") == 0) {
             const char* dir = "tests";

@@ -87,6 +87,7 @@ void init_vm(void) {
         "list_dir", "is_dir", "path_exists", "make_dir", "remove_path", "file_size",
         "time_ms", "clock_ms",
         "ffi_load", "ffi_func", "ffi_call_i", "ffi_call_s", "ffi_free",
+        "error_new", "error_type", "error_message",
         "next",
         "win", "btn", "lbl", "txt", "on", "show", "set_text", "get_text",
         "http_body",
@@ -184,10 +185,17 @@ static bool raise_error(CallFrame** frame_ptr, const char* format, ...) {
     if (vm.handler_count > 0 && frame_ptr != NULL && *frame_ptr != NULL) {
         Value err = OBJ_VAL(copy_string(msg, (int)strlen(msg)));
         ExceptionHandler handler = vm.handlers[--vm.handler_count];
+        for (int i = handler.saved_frame_count; i < vm.frame_count; i++) {
+            free(vm.frames[i].defers);
+            vm.frames[i].defers = NULL;
+            vm.frames[i].defer_count = 0;
+            vm.frames[i].defer_capacity = 0;
+        }
         vm.stack_top = handler.saved_stack_top;
         vm.frame_count = handler.saved_frame_count;
         *frame_ptr = &vm.frames[vm.frame_count - 1];
         (*frame_ptr)->ip = handler.handler_ip;
+        (*frame_ptr)->scope_depth = handler.saved_scope_depth;
         push(err);
         return true;
     }
@@ -344,6 +352,12 @@ static bool call(Value callee, int arg_count) {
     frame->arg_count = arg_count;
     frame->slots = vm.stack_top - padded - 1;
     frame->generator = NULL;
+    frame->defers = NULL;
+    frame->defer_count = 0;
+    frame->defer_capacity = 0;
+    frame->scope_depth = 0;
+    frame->pending_result = VOID_VAL;
+    frame->has_pending_return = false;
     return true;
 }
 
@@ -822,6 +836,7 @@ static InterpretResult run(void) {
                     vm.frame_count = handler.saved_frame_count;
                     frame = &vm.frames[vm.frame_count - 1];
                     frame->ip = handler.handler_ip;
+                    frame->scope_depth = handler.saved_scope_depth;
                     push(err);
                     break;
                 }
@@ -864,6 +879,7 @@ static InterpretResult run(void) {
                     vm.frame_count = handler.saved_frame_count;
                     frame = &vm.frames[vm.frame_count - 1];
                     frame->ip = handler.handler_ip;
+                    frame->scope_depth = handler.saved_scope_depth;
                     push(err);
                     break;
                 }
@@ -921,6 +937,7 @@ static InterpretResult run(void) {
                     vm.frame_count = handler.saved_frame_count;
                     frame = &vm.frames[vm.frame_count - 1];
                     frame->ip = handler.handler_ip;
+                    frame->scope_depth = handler.saved_scope_depth;
                     push(err);
                     break;
                 }
@@ -1693,6 +1710,46 @@ static InterpretResult run(void) {
             break;
         }
 
+        case OP_DEFER: {
+            Value deferred = pop();
+            if (frame->defer_count == frame->defer_capacity) {
+                int new_capacity = frame->defer_capacity < 8 ? 8 : frame->defer_capacity * 2;
+                DeferEntry* grown = (DeferEntry*)realloc(frame->defers, sizeof(DeferEntry) * (size_t)new_capacity);
+                if (grown == NULL) {
+                    if (raise_error(&frame, "Out of memory registering defer.")) { break; }
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                frame->defers = grown;
+                frame->defer_capacity = new_capacity;
+            }
+            frame->defers[frame->defer_count].closure = deferred;
+            frame->defers[frame->defer_count].scope_depth = frame->scope_depth;
+            frame->defer_count++;
+            break;
+        }
+
+        case OP_SCOPE_ENTER: {
+            frame->scope_depth++;
+            break;
+        }
+
+        case OP_SCOPE_EXIT_RUN: {
+            if (frame->defer_count > 0 &&
+                frame->defers[frame->defer_count - 1].scope_depth == frame->scope_depth) {
+                DeferEntry entry = frame->defers[--frame->defer_count];
+                push(entry.closure);
+                if (!call(entry.closure, 0)) {
+                    if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; }
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                vm.frames[vm.frame_count - 2].ip--;
+                frame = &vm.frames[vm.frame_count - 1];
+                break;
+            }
+            frame->scope_depth--;
+            break;
+        }
+
         case OP_THROW: {
             Value error = pop();
             if (vm.handler_count > 0) {
@@ -1701,6 +1758,7 @@ static InterpretResult run(void) {
                 vm.frame_count = handler.saved_frame_count;
                 frame = &vm.frames[vm.frame_count - 1];
                 frame->ip = handler.handler_ip;
+                frame->scope_depth = handler.saved_scope_depth;
                 push(error);
                 break;
             }
@@ -1724,6 +1782,7 @@ static InterpretResult run(void) {
                 h->handler_ip = frame->ip + offset;
                 h->saved_stack_top = vm.stack_top;
                 h->saved_frame_count = vm.frame_count;
+                h->saved_scope_depth = frame->scope_depth;
             }
             break;
         }
@@ -1959,7 +2018,31 @@ static InterpretResult run(void) {
         }
 
         case OP_RETURN: {
-            Value result = pop();
+            Value result;
+            if (frame->has_pending_return) {
+                pop(); /* discard finished defer's result */
+                result = frame->pending_result;
+            } else {
+                result = pop();
+                frame->pending_result = result;
+                frame->has_pending_return = true;
+            }
+            if (frame->defer_count > 0) {
+                frame->ip--;
+                DeferEntry entry = frame->defers[--frame->defer_count];
+                push(entry.closure);
+                if (!call(entry.closure, 0)) {
+                    if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; }
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                frame = &vm.frames[vm.frame_count - 1];
+                break;
+            }
+            free(frame->defers);
+            frame->defers = NULL;
+            frame->defer_count = 0;
+            frame->defer_capacity = 0;
+            frame->has_pending_return = false;
             close_upvalues(frame->slots);
             
             // If this frame belongs to a generator, mark it as exhausted
@@ -2144,6 +2227,12 @@ InterpretResult vm_resume_generator(ObjGenerator* generator) {
     frame->arg_count = arg_count;
     frame->slots = vm.stack_top - arg_count - 1;
     frame->generator = generator;
+    frame->defers = NULL;
+    frame->defer_count = 0;
+    frame->defer_capacity = 0;
+    frame->scope_depth = 0;
+    frame->pending_result = VOID_VAL;
+    frame->has_pending_return = false;
     
     // Restore saved local variables if this is a resume
     if (generator->ip > 0 && generator->saved_slot_count > 0) {

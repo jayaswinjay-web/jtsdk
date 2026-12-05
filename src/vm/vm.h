@@ -11,18 +11,30 @@
 #define MAX_EXCEPTION_HANDLERS 256
 
 typedef struct {
+    Value closure;
+    int scope_depth;
+} DeferEntry;
+
+typedef struct {
     ObjFunction* function;
     ObjClosure* closure;
     uint8_t* ip;
     Value* slots;
     int arg_count;
     ObjGenerator* generator;
+    DeferEntry* defers;
+    int defer_count;
+    int defer_capacity;
+    int scope_depth;
+    Value pending_result;
+    bool has_pending_return;
 } CallFrame;
 
 typedef struct {
     uint8_t* handler_ip;
     Value* saved_stack_top;
     int saved_frame_count;
+    int saved_scope_depth;
 } ExceptionHandler;
 
 typedef enum {

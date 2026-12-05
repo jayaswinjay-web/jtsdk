@@ -133,6 +133,9 @@ int disassemble_instruction(Chunk* chunk, int offset) {
         case OP_THROW:          return simple_instruction("OP_THROW", offset);
         case OP_TRY_SET_IP:     return jump_instruction("OP_TRY_SET_IP", 1, chunk, offset);
         case OP_POP_TRY:        return simple_instruction("OP_POP_TRY", offset);
+        case OP_DEFER:          return simple_instruction("OP_DEFER", offset);
+        case OP_SCOPE_ENTER:    return simple_instruction("OP_SCOPE_ENTER", offset);
+        case OP_SCOPE_EXIT_RUN: return simple_instruction("OP_SCOPE_EXIT_RUN", offset);
         default:
             printf("Unknown opcode %d\n", instruction);
             return offset + 1;

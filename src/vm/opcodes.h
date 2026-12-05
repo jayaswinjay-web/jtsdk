@@ -88,6 +88,10 @@ typedef enum {
     OP_HTTP_SERVER,
     OP_TENSOR_OP,
     OP_MATRIX_OP,
+    // Defer / scope tracking (appended to keep existing opcode values stable)
+    OP_DEFER,
+    OP_SCOPE_ENTER,
+    OP_SCOPE_EXIT_RUN,
 } OpCode;
 
 #endif
