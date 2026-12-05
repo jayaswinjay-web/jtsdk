@@ -161,7 +161,11 @@ static void mark_chunk_constants(Chunk* chunk) {
     }
 }
 
+static bool gc_in_progress = false;
+
 void collect_garbage(void) {
+    if (gc_in_progress) return;
+    gc_in_progress = true;
     gray_count = 0;
 
     /* Roots: value stack (extended to the highest handler-saved top),
@@ -199,6 +203,7 @@ void collect_garbage(void) {
             case OBJ_FUNCTION: {
                 ObjFunction* fn = (ObjFunction*)obj;
                 if (fn->name != NULL) gray_push((Obj*)fn->name);
+                if (fn->owner_class != NULL) gray_push((Obj*)fn->owner_class);
                 mark_chunk_constants(&fn->chunk);
                 break;
             }
@@ -234,6 +239,7 @@ void collect_garbage(void) {
             case OBJ_CLASS: {
                 ObjClass* klass = (ObjClass*)obj;
                 if (klass->name != NULL) gray_push((Obj*)klass->name);
+                if (klass->superclass != NULL) gray_push((Obj*)klass->superclass);
                 mark_table(&klass->methods);
                 break;
             }
@@ -279,6 +285,7 @@ void collect_garbage(void) {
         Obj* obj = *link;
         if (!obj->marked) {
             *link = obj->next;
+            jts_call_destroy_if_needed(obj);
             free_object(obj);
         } else {
             obj->marked = false;
@@ -288,9 +295,16 @@ void collect_garbage(void) {
 
     next_gc = bytes_allocated * 2 + 1024 * 1024;
     if (next_gc < bytes_allocated) next_gc = bytes_allocated + 1024 * 1024;
+    gc_in_progress = false;
 }
 
 void free_objects(void) {
+    /* Run destroy() finalizers for live instances before freeing. */
+    gc_in_progress = true;
+    for (Obj* obj = objects; obj != NULL; obj = obj->next) {
+        jts_call_destroy_if_needed(obj);
+    }
+    gc_in_progress = false;
     /* The live object list is the `objects` head in object.c (all
        allocations link there); vm.objects is not the allocation list. */
     Obj* object = objects;

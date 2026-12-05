@@ -28,6 +28,7 @@ typedef struct {
     int scope_depth;
     Value pending_result;
     bool has_pending_return;
+    bool destroy_pending;
 } CallFrame;
 
 typedef struct {
@@ -124,4 +125,5 @@ void vm_unlock(void);
 int vm_release_all(void);
 void vm_reacquire_all(int saved);
 void jts_gc_mark_extra(void);
+bool jts_call_destroy_if_needed(Obj* obj);
 #endif

@@ -39,6 +39,8 @@ struct ObjString {
     uint32_t hash;
 };
 
+typedef struct ObjClass ObjClass;
+
 typedef struct ObjFunction {
     Obj obj;
     int arity;
@@ -47,6 +49,7 @@ typedef struct ObjFunction {
     Chunk chunk;
     ObjString* name;
     bool is_generator;
+    ObjClass* owner_class;
 } ObjFunction;
 
 typedef struct ObjUpvalue {
@@ -86,12 +89,14 @@ typedef struct ObjClass {
     Obj obj;
     ObjString* name;
     Table methods;
+    struct ObjClass* superclass;
 } ObjClass;
 
 typedef struct ObjInstance {
     Obj obj;
     ObjClass* klass;
     Table fields;
+    bool finalized;
 } ObjInstance;
 
 typedef struct ObjBoundMethod {

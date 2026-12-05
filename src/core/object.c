@@ -53,6 +53,7 @@ ObjFunction* new_function(void) {
     function->max_arity = 0;
     function->name = NULL;
     function->is_generator = false;
+    function->owner_class = NULL;
     init_chunk(&function->chunk);
     return function;
 }
@@ -163,6 +164,7 @@ void set_remove(ObjSet* set, Value value) {
 ObjClass* new_class(ObjString* name) {
     ObjClass* klass = ALLOCATE_OBJ(ObjClass, OBJ_CLASS);
     klass->name = name;
+    klass->superclass = NULL;
     init_table(&klass->methods);
     return klass;
 }
@@ -170,6 +172,7 @@ ObjClass* new_class(ObjString* name) {
 ObjInstance* new_instance(ObjClass* klass) {
     ObjInstance* instance = ALLOCATE_OBJ(ObjInstance, OBJ_INSTANCE);
     instance->klass = klass;
+    instance->finalized = false;
     init_table(&instance->fields);
     return instance;
 }

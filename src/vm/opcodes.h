@@ -92,6 +92,8 @@ typedef enum {
     OP_DEFER,
     OP_SCOPE_ENTER,
     OP_SCOPE_EXIT_RUN,
+    OP_DESTROY_LOCAL,
+    OP_DESTROY_SLOT,
 } OpCode;
 
 #endif

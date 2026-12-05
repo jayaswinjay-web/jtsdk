@@ -133,8 +133,16 @@ static void patch_jump(Compiler* compiler, int offset) {
     current_chunk(compiler)->code[offset + 1] = jump & 0xff;
 }
 
+static void emit_destroy_flush(Compiler* compiler) {
+    for (int i = compiler->local_count - 1; i > compiler->function->arity; i--) {
+        if (compiler->locals[i].is_captured) continue;
+        emit_bytes(compiler, OP_DESTROY_SLOT, (uint8_t)i);
+    }
+}
+
 static void emit_return(Compiler* compiler) {
     emit_byte(compiler, OP_VOID);
+    emit_destroy_flush(compiler);
     emit_byte(compiler, OP_RETURN);
 }
 
@@ -164,7 +172,7 @@ static void end_scope(Compiler* compiler) {
         if (compiler->locals[compiler->local_count - 1].is_captured) {
             emit_byte(compiler, OP_CLOSE_UPVALUE);
         } else {
-            emit_byte(compiler, OP_POP);
+            emit_byte(compiler, OP_DESTROY_LOCAL);
         }
         compiler->local_count--;
     }
@@ -830,11 +838,34 @@ static void class_declaration(Compiler* compiler) {
             advance(compiler);
             continue;
         }
+        int visibility = 0;
+        if (compiler->current.type == TOKEN_IDENTIFIER &&
+            ((compiler->current.length == 7 && memcmp(compiler->current.start, "private", 7) == 0) ||
+             (compiler->current.length == 9 && memcmp(compiler->current.start, "protected", 9) == 0) ||
+             (compiler->current.length == 6 && memcmp(compiler->current.start, "public", 6) == 0))) {
+            if (compiler->current.length == 7) visibility = 1;
+            else if (compiler->current.length == 9) visibility = 2;
+            advance(compiler);
+        }
         if (compiler->current.type == TOKEN_FUNC) {
             advance(compiler);
             consume(compiler, TOKEN_IDENTIFIER, "Expect method name");
             Token method_name = compiler->previous;
-            uint8_t method_constant = identifier_constant(compiler, &method_name);
+            uint8_t method_constant;
+            if (visibility == 0) {
+                method_constant = identifier_constant(compiler, &method_name);
+            } else {
+                char mbuf[256];
+                if (method_name.length > 250) {
+                    error(compiler, "Method name too long");
+                    method_constant = identifier_constant(compiler, &method_name);
+                } else {
+                    mbuf[0] = visibility == 1 ? '\x02' : '\x03';
+                    memcpy(mbuf + 1, method_name.start, (size_t)method_name.length);
+                    method_constant = make_constant(compiler,
+                        OBJ_VAL(copy_string(mbuf, method_name.length + 1)));
+                }
+            }
 
             Compiler fn_compiler;
             Scanner saved_scanner;
@@ -851,6 +882,7 @@ static void class_declaration(Compiler* compiler) {
 
             // If method is "init", implicitly return self
             if (method_name.length == 4 && memcmp(method_name.start, "init", 4) == 0) {
+                emit_destroy_flush(&fn_compiler);
                 emit_bytes(&fn_compiler, OP_GET_LOCAL, 1);
                 emit_byte(&fn_compiler, OP_RETURN);
             } else {
@@ -908,6 +940,7 @@ static void return_statement(Compiler* compiler) {
     } else {
         emit_byte(compiler, OP_VOID);
     }
+    emit_destroy_flush(compiler);
     emit_byte(compiler, OP_RETURN);
 }
 

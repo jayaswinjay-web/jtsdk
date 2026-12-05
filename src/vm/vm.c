@@ -271,6 +271,7 @@ static bool raise_error(CallFrame** frame_ptr, const char* format, ...) {
         *frame_ptr = &vm.frames[vm.frame_count - 1];
         (*frame_ptr)->ip = handler.handler_ip;
         (*frame_ptr)->scope_depth = handler.saved_scope_depth;
+        (*frame_ptr)->destroy_pending = false;
         push(err);
         return true;
     }
@@ -289,6 +290,74 @@ static bool raise_error(CallFrame** frame_ptr, const char* format, ...) {
     }
     reset_stack();
     return false;
+}
+
+/* ---- Class visibility helpers ----
+   Methods: 0=public (plain name), 1=private ("\x02"+name), 2=protected
+   ("\x03"+name), mangled by the compiler in the class method table.
+   Fields: names starting with '_' are private. The accessing context
+   is the owner class of the currently executing method (NULL outside
+   any method). */
+static ObjClass* jts_context_class(CallFrame* frame) {
+    if (frame == NULL || frame->function == NULL) return NULL;
+    return frame->function->owner_class;
+}
+
+static bool jts_class_is_subclass_of(ObjClass* klass, ObjClass* ancestor) {
+    for (ObjClass* k = klass; k != NULL; k = k->superclass) {
+        if (k == ancestor) return true;
+    }
+    return false;
+}
+
+static bool jts_same_class_family(ObjClass* a, ObjClass* b) {
+    return a != NULL && b != NULL &&
+           (jts_class_is_subclass_of(a, b) || jts_class_is_subclass_of(b, a));
+}
+
+static bool jts_find_method(ObjClass* klass, ObjString* name, Value* out, int* vis_out) {
+    if (klass == NULL) return false;
+    if (table_get(&klass->methods, name, out)) { *vis_out = 0; return true; }
+    if (name->length < 250) {
+        char buf[256];
+        buf[0] = '\x02';
+        memcpy(buf + 1, name->chars, (size_t)name->length);
+        ObjString* pk = copy_string(buf, name->length + 1);
+        if (table_get(&klass->methods, pk, out)) { *vis_out = 1; return true; }
+        buf[0] = '\x03';
+        pk = copy_string(buf, name->length + 1);
+        if (table_get(&klass->methods, pk, out)) { *vis_out = 2; return true; }
+    }
+    return false;
+}
+
+static bool jts_method_accessible(ObjClass* klass, ObjClass* context, int vis) {
+    if (vis == 0) return true;
+    if (context == NULL) return false;
+    if (vis == 1) return context == klass;
+    return jts_same_class_family(context, klass);
+}
+
+static bool jts_field_is_private(ObjString* name) {
+    return name->length > 0 && name->chars[0] == '_';
+}
+
+static bool jts_has_destroy_method(ObjInstance* inst, Value* out) {
+    int vis;
+    return jts_find_method(inst->klass, copy_string("destroy", 7), out, &vis);
+}
+
+bool jts_call_destroy_if_needed(Obj* obj) {
+    if (obj == NULL || obj->type != OBJ_INSTANCE) return false;
+    ObjInstance* inst = (ObjInstance*)obj;
+    if (inst->finalized) return false;
+    Value method;
+    if (!jts_has_destroy_method(inst, &method)) return false;
+    inst->finalized = true;
+    Value self = OBJ_VAL(obj);
+    Value out = VOID_VAL;
+    vm_invoke_with_args(method, &self, 1, &out);
+    return true;
 }
 
 static bool int64_add_overflow(int64_t a, int64_t b) {
@@ -433,6 +502,7 @@ static bool call(Value callee, int arg_count) {
     frame->scope_depth = 0;
     frame->pending_result = VOID_VAL;
     frame->has_pending_return = false;
+    frame->destroy_pending = false;
     return true;
 }
 
@@ -912,6 +982,7 @@ static InterpretResult run_inner(void) {
                     frame = &vm.frames[vm.frame_count - 1];
                     frame->ip = handler.handler_ip;
                     frame->scope_depth = handler.saved_scope_depth;
+                    frame->destroy_pending = false;
                     push(err);
                     break;
                 }
@@ -955,6 +1026,7 @@ static InterpretResult run_inner(void) {
                     frame = &vm.frames[vm.frame_count - 1];
                     frame->ip = handler.handler_ip;
                     frame->scope_depth = handler.saved_scope_depth;
+                    frame->destroy_pending = false;
                     push(err);
                     break;
                 }
@@ -1013,6 +1085,7 @@ static InterpretResult run_inner(void) {
                     frame = &vm.frames[vm.frame_count - 1];
                     frame->ip = handler.handler_ip;
                     frame->scope_depth = handler.saved_scope_depth;
+                    frame->destroy_pending = false;
                     push(err);
                     break;
                 }
@@ -1825,6 +1898,69 @@ static InterpretResult run_inner(void) {
             break;
         }
 
+        case OP_DESTROY_LOCAL: {
+            if (frame->destroy_pending) {
+                pop(); /* destroy() result */
+                pop(); /* local value */
+                frame->destroy_pending = false;
+                break;
+            }
+            {
+                Value v = peek(0);
+                if (IS_INSTANCE(v)) {
+                    ObjInstance* inst = AS_INSTANCE(v);
+                    Value method;
+                    if (!inst->finalized && jts_has_destroy_method(inst, &method)) {
+                        inst->finalized = true;
+                        frame->destroy_pending = true;
+                        frame->ip--;
+                        push(method);
+                        push(v);
+                        if (!call(method, 1)) {
+                            frame->destroy_pending = false;
+                            if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; }
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+                        frame = &vm.frames[vm.frame_count - 1];
+                        break;
+                    }
+                }
+            }
+            pop();
+            break;
+        }
+
+        case OP_DESTROY_SLOT: {
+            uint8_t slot = READ_BYTE();
+            if (frame->destroy_pending) {
+                pop(); /* destroy() result */
+                frame->destroy_pending = false;
+                break;
+            }
+            {
+                Value v = frame->slots[slot];
+                if (IS_INSTANCE(v)) {
+                    ObjInstance* inst = AS_INSTANCE(v);
+                    Value method;
+                    if (!inst->finalized && jts_has_destroy_method(inst, &method)) {
+                        inst->finalized = true;
+                        frame->destroy_pending = true;
+                        frame->ip -= 2;
+                        push(method);
+                        push(v);
+                        if (!call(method, 1)) {
+                            frame->destroy_pending = false;
+                            if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; }
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+                        frame = &vm.frames[vm.frame_count - 1];
+                        break;
+                    }
+                }
+            }
+            break;
+        }
+
         case OP_THROW: {
             Value error = pop();
             if (vm.handler_count > 0) {
@@ -1834,6 +1970,7 @@ static InterpretResult run_inner(void) {
                 frame = &vm.frames[vm.frame_count - 1];
                 frame->ip = handler.handler_ip;
                 frame->scope_depth = handler.saved_scope_depth;
+                frame->destroy_pending = false;
                 push(error);
                 break;
             }
@@ -1884,6 +2021,7 @@ static InterpretResult run_inner(void) {
             }
             ObjClass* super = AS_CLASS(superclass_val);
             ObjClass* subclass = AS_CLASS(subclass_val);
+            subclass->superclass = super;
             table_add_all(&super->methods, &subclass->methods);
             pop();
             break;
@@ -1893,6 +2031,8 @@ static InterpretResult run_inner(void) {
             ObjString* name = READ_STRING();
             Value method = peek(0);
             ObjClass* klass = AS_CLASS(peek(1));
+            if (IS_CLOSURE(method)) AS_CLOSURE(method)->function->owner_class = klass;
+            else if (IS_FUNCTION(method)) AS_FUNCTION(method)->owner_class = klass;
             table_set(&klass->methods, name, method);
             pop();
             break;
@@ -1926,12 +2066,20 @@ static InterpretResult run_inner(void) {
                 ObjInstance* instance = AS_INSTANCE(obj);
                 Value value;
                 if (table_get(&instance->fields, name, &value)) {
+                    if (jts_field_is_private(name) &&
+                        !jts_same_class_family(jts_context_class(frame), instance->klass)) {
+                        if (raise_error(&frame, "Private field '%s' is not accessible here.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
+                    }
                     pop();
                     push(value);
                     break;
                 }
                 Value method;
-                if (table_get(&instance->klass->methods, name, &method)) {
+                int vis = 0;
+                if (jts_find_method(instance->klass, name, &method, &vis)) {
+                    if (!jts_method_accessible(instance->klass, jts_context_class(frame), vis)) {
+                        if (raise_error(&frame, vis == 1 ? "Private method '%s' is not accessible here." : "Protected method '%s' is not accessible here.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
+                    }
                     ObjBoundMethod* bound = new_bound_method(obj, method);
                     pop();
                     push(OBJ_VAL(bound));
@@ -1949,6 +2097,10 @@ static InterpretResult run_inner(void) {
                 if (raise_error(&frame, "Only instances have fields.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             ObjInstance* instance = AS_INSTANCE(obj);
+            if (jts_field_is_private(name) &&
+                !jts_same_class_family(jts_context_class(frame), instance->klass)) {
+                if (raise_error(&frame, "Private field '%s' is not accessible here.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
+            }
             table_set(&instance->fields, name, peek(0));
             Value value = pop();
             pop();
@@ -2006,8 +2158,12 @@ static InterpretResult run_inner(void) {
             }
             ObjInstance* instance = AS_INSTANCE(receiver);
             Value method_val;
-            if (!table_get(&instance->klass->methods, method_name, &method_val)) {
+            int vis = 0;
+            if (!jts_find_method(instance->klass, method_name, &method_val, &vis)) {
                 if (raise_error(&frame, "Undefined method '%s'.", method_name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
+            }
+            if (!jts_method_accessible(instance->klass, jts_context_class(frame), vis)) {
+                if (raise_error(&frame, vis == 1 ? "Private method '%s' is not accessible here." : "Protected method '%s' is not accessible here.", method_name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             int base = (int)(vm.stack_top - vm.stack) - arg_count - 1;
             for (int i = arg_count; i >= 0; i--) {
@@ -2041,8 +2197,12 @@ static InterpretResult run_inner(void) {
             Value receiver = peek(0);
             ObjClass* superclass = AS_CLASS(peek(1));
             Value method;
-            if (!table_get(&superclass->methods, name, &method)) {
+            int vis = 0;
+            if (!jts_find_method(superclass, name, &method, &vis)) {
                 if (raise_error(&frame, "Undefined method '%s' in superclass.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
+            }
+            if (!jts_method_accessible(superclass, jts_context_class(frame), vis)) {
+                if (raise_error(&frame, vis == 1 ? "Private method '%s' is not accessible here." : "Protected method '%s' is not accessible here.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             ObjBoundMethod* super_bound = new_bound_method(receiver, method);
             pop();
@@ -2057,8 +2217,12 @@ static InterpretResult run_inner(void) {
             ObjBoundMethod* bound = AS_BOUND_METHOD(peek(arg_count));
             ObjClass* superclass = AS_CLASS(peek(arg_count + 1));
             Value method_val;
-            if (!table_get(&superclass->methods, method, &method_val)) {
+            int vis = 0;
+            if (!jts_find_method(superclass, method, &method_val, &vis)) {
                 if (raise_error(&frame, "Undefined method '%s' in superclass.", method->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
+            }
+            if (!jts_method_accessible(superclass, jts_context_class(frame), vis)) {
+                if (raise_error(&frame, vis == 1 ? "Private method '%s' is not accessible here." : "Protected method '%s' is not accessible here.", method->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             if (!call(method_val, arg_count)) {
                 if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
@@ -2343,6 +2507,7 @@ InterpretResult vm_resume_generator(ObjGenerator* generator) {
     frame->scope_depth = 0;
     frame->pending_result = VOID_VAL;
     frame->has_pending_return = false;
+    frame->destroy_pending = false;
     
     // Restore saved local variables if this is a resume
     if (generator->ip > 0 && generator->saved_slot_count > 0) {
