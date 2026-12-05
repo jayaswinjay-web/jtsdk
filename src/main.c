@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <direct.h>
 #else
@@ -65,6 +66,7 @@ static void print_usage(const char* program_name) {
     printf("  jts fmt <file.jts>             Format a file in place (4-space indent)\n");
     printf("  jts lint <file.jts>            Report warnings for a file\n");
     printf("  jts lsp                        Language server (JSON-RPC over stdio)\n");
+    printf("  jts profile <file.jts> [--top N]  Run with call/instruction profiling\n");
     printf("  jts <file.jts>                 Compile and run (same as run)\n");
     printf("  jts                            Interactive REPL\n");
     printf("\nOptions:\n");
@@ -389,6 +391,73 @@ static void run_file(const char* path, ToolType tool) {
         free_vm();
         free_file(source);
     }
+}
+
+static double profile_now_ms(void) {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER now;
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    return (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+#endif
+}
+
+static int profile_run_file(const char* path, int top_limit) {
+    set_script_program_dir(path);
+    size_t path_len = strlen(path);
+    double start_ms = profile_now_ms();
+    InterpretResult result;
+    if (path_len > 4 && strcmp(path + path_len - 4, ".jbc") == 0) {
+        Chunk chunk;
+        init_chunk(&chunk);
+        init_vm();
+        vm_profile_set_enabled(true);
+        if (!load_bytecode(&chunk, path)) {
+            fprintf(stderr, "Failed to load bytecode file '%s'\n", path);
+            free_vm();
+            free_chunk(&chunk);
+            return 65;
+        }
+        ObjFunction* function = new_function();
+        function->chunk = chunk;
+        init_chunk(&chunk);
+        push(OBJ_VAL(function));
+        vm_call(OBJ_VAL(function), 0);
+        result = vm_exec();
+        if (result != INTERPRET_COMPILE_ERROR) {
+            char* report = vm_profile_report_top(top_limit);
+            if (report != NULL) { printf("%s", report); free(report); }
+            double elapsed_ms = profile_now_ms() - start_ms;
+            printf("Elapsed: %.3f ms\n", elapsed_ms);
+        }
+        free_vm();
+        free_chunk(&chunk);
+    } else {
+        char* source = read_file(path);
+        init_vm();
+        vm_profile_set_enabled(true);
+        result = interpret(source);
+        if (result == INTERPRET_COMPILE_ERROR) {
+            fprintf(stderr, "Compilation failed.\n");
+            free_vm();
+            free_file(source);
+            return 65;
+        }
+        char* report = vm_profile_report_top(top_limit);
+        if (report != NULL) { printf("%s", report); free(report); }
+        double elapsed_ms = profile_now_ms() - start_ms;
+        printf("Elapsed: %.3f ms\n", elapsed_ms);
+        free_vm();
+        free_file(source);
+    }
+    if (result == INTERPRET_RUNTIME_ERROR) return 70;
+    if (result == INTERPRET_COMPILE_ERROR) return 65;
+    return 0;
 }
 
 #ifndef __EMSCRIPTEN__
@@ -1737,7 +1806,7 @@ int main(int argc, const char* argv[]) {
         bool first_is_command_or_file = false;
         if (argc > 1) {
             const char* a1 = argv[1];
-            const char* commands[] = {"init", "new", "run", "build", "test", "fmt", "lint", "lsp",
+            const char* commands[] = {"init", "new", "run", "build", "test", "fmt", "lint", "lsp", "profile",
                 "--help", "-h", "--version", "-v", "--update", "-u", "--debug", NULL};
             for (int c = 0; commands[c] != NULL; c++) {
                 if (strcmp(a1, commands[c]) == 0) first_is_command_or_file = true;
@@ -1817,6 +1886,24 @@ int main(int argc, const char* argv[]) {
         }
         if (strcmp(argv[i], "lsp") == 0) {
             return jts_lsp();
+        }
+        if (strcmp(argv[i], "profile") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Usage: jts profile <file.jts> [--top N]\n");
+                return 1;
+            }
+            const char* profile_path = argv[++i];
+            int top_limit = 0;
+            if (i + 1 < argc && strcmp(argv[i + 1], "--top") == 0) {
+                if (i + 2 < argc) {
+                    top_limit = atoi(argv[i + 2]);
+                    i += 2;
+                } else {
+                    fprintf(stderr, "Usage: jts profile <file.jts> [--top N]\n");
+                    return 1;
+                }
+            }
+            return profile_run_file(profile_path, top_limit);
         }
         if (strcmp(argv[i], "fmt") == 0) {
             if (i + 1 < argc) return jts_fmt_file(argv[++i]);

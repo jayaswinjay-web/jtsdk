@@ -71,6 +71,8 @@ typedef struct {
     const char* install_dir;
 
     bool debug_enabled;
+    bool profile_enabled;
+    long long profile_total_instructions;
     DebugMode debug_mode;
     int debug_step_frame_depth;
     int debug_step_offset;
@@ -103,6 +105,10 @@ Value pop(void);
 void vm_set_dirs(const char* program_dir, const char* install_dir);
 
 void vm_set_debug_enabled(bool enabled);
+void vm_profile_set_enabled(bool enabled);
+bool vm_profile_is_enabled(void);
+void vm_profile_reset(void);
+char* vm_profile_report_top(int limit);
 bool vm_is_debug_paused(void);
 void vm_debug_continue(void);
 void vm_debug_step_in(void);

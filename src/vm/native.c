@@ -5311,6 +5311,53 @@ static bool native_type_params(int arg_count, Value* args, Value* result) {
     return true;
 }
 
+static bool native_profile_start(int arg_count, Value* args, Value* result) {
+    (void)args;
+    if (arg_count != 0) { fprintf(stderr, "JTS GO: profile_start() expects 0 arguments\n"); return false; }
+    vm_profile_reset();
+    vm_profile_set_enabled(true);
+    *result = BOOL_VAL(true);
+    return true;
+}
+
+static bool native_profile_stop(int arg_count, Value* args, Value* result) {
+    (void)args;
+    if (arg_count != 0) { fprintf(stderr, "JTS GO: profile_stop() expects 0 arguments\n"); return false; }
+    vm_profile_set_enabled(false);
+    *result = BOOL_VAL(true);
+    return true;
+}
+
+static bool native_profile_reset(int arg_count, Value* args, Value* result) {
+    (void)args;
+    if (arg_count != 0) { fprintf(stderr, "JTS GO: profile_reset() expects 0 arguments\n"); return false; }
+    vm_profile_reset();
+    *result = BOOL_VAL(true);
+    return true;
+}
+
+static bool native_profile_report(int arg_count, Value* args, Value* result) {
+    (void)args;
+    if (arg_count > 1) { fprintf(stderr, "JTS GO: profile_report() expects 0 or 1 arguments\n"); return false; }
+    int limit = 0;
+    if (arg_count == 1) {
+        if (!IS_NUMERIC(args[0])) {
+            native_set_last_error("profile_report(): limit must be a number");
+            fprintf(stderr, "JTS GO: profile_report(): limit must be a number\n");
+            return false;
+        }
+        limit = (int)AS_NUMERIC(args[0]);
+    }
+    char* report = vm_profile_report_top(limit);
+    if (report == NULL) {
+        *result = OBJ_VAL(copy_string("", 0));
+        return true;
+    }
+    *result = OBJ_VAL(copy_string(report, (int)strlen(report)));
+    free(report);
+    return true;
+}
+
 typedef struct {
     const char* name;
     int arity;
@@ -5496,6 +5543,10 @@ static NativeDef native_functions[] = {
     {"any_match", 2, native_any_match},
     {"all_match", 2, native_all_match},
     {"type_params", 1, native_type_params},
+    {"profile_start", 0, native_profile_start},
+    {"profile_stop", 0, native_profile_stop},
+    {"profile_reset", 0, native_profile_reset},
+    {"profile_report", -1, native_profile_report},
     {NULL,     0, NULL}
 };
 

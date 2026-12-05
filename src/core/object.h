@@ -54,6 +54,8 @@ typedef struct ObjFunction {
     int type_param_count;
     ObjString* param_types[16];
     ObjString* return_type;
+    long long profile_calls;
+    long long profile_instructions;
 } ObjFunction;
 
 typedef struct ObjUpvalue {

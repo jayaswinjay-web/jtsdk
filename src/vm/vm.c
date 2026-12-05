@@ -125,6 +125,8 @@ void init_vm(void) {
     register_native_functions();
 
     vm.debug_enabled = false;
+    vm.profile_enabled = false;
+    vm.profile_total_instructions = 0;
     vm.debug_mode = DEBUG_NONE;
     vm.debug_step_frame_depth = 0;
     vm.debug_step_offset = 0;
@@ -169,6 +171,7 @@ void init_vm(void) {
         "regex_search", "regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_split",
         "map_list", "filter_list", "reduce_list", "sort_by", "min_by", "max_by",
         "find_index", "any_match", "all_match", "type_params",
+        "profile_start", "profile_stop", "profile_reset", "profile_report",
         "next",
         "win", "btn", "lbl", "txt", "on", "show", "set_text", "get_text",
         "http_body",
@@ -609,6 +612,8 @@ static bool call(Value callee, int arg_count) {
         }
     }
 
+    if (vm.profile_enabled) function->profile_calls++;
+
     if (vm.frame_count == FRAMES_MAX) {
         set_call_error("Stack overflow.");
         return false;
@@ -671,6 +676,118 @@ void vm_set_debug_enabled(bool enabled) {
     if (enabled) {
         vm.debug_mode = DEBUG_CONTINUE;
     }
+}
+
+/* ---- Profiler ---- */
+
+void vm_profile_set_enabled(bool enabled) {
+    vm.profile_enabled = enabled;
+}
+
+bool vm_profile_is_enabled(void) {
+    return vm.profile_enabled;
+}
+
+void vm_profile_reset(void) {
+    vm.profile_total_instructions = 0;
+    for (Obj* obj = objects; obj != NULL; obj = obj->next) {
+        if (obj->type == OBJ_FUNCTION) {
+            ObjFunction* fn = (ObjFunction*)obj;
+            fn->profile_calls = 0;
+            fn->profile_instructions = 0;
+        }
+    }
+}
+
+typedef struct {
+    ObjFunction* fn;
+    const char* name;
+} ProfileEntry;
+
+static int profile_entry_cmp(const void* a, const void* b) {
+    const ProfileEntry* ea = (const ProfileEntry*)a;
+    const ProfileEntry* eb = (const ProfileEntry*)b;
+    if (ea->fn->profile_instructions != eb->fn->profile_instructions)
+        return ea->fn->profile_instructions > eb->fn->profile_instructions ? -1 : 1;
+    if (ea->fn->profile_calls != eb->fn->profile_calls)
+        return ea->fn->profile_calls > eb->fn->profile_calls ? -1 : 1;
+    return strcmp(ea->name, eb->name);
+}
+
+typedef struct {
+    char* buf;
+    size_t length;
+    size_t capacity;
+} ProfileBuffer;
+
+static void profile_buffer_append(ProfileBuffer* pb, const char* fmt, ...) {
+    char tmp[1024];
+    va_list args;
+    va_start(args, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, args);
+    va_end(args);
+    if (n < 0) return;
+    if ((size_t)n >= sizeof(tmp)) n = (int)sizeof(tmp) - 1;
+    size_t need = pb->length + (size_t)n + 1;
+    if (need > pb->capacity) {
+        size_t cap = pb->capacity == 0 ? 1024 : pb->capacity;
+        while (cap < need) cap *= 2;
+        char* nb = (char*)realloc(pb->buf, cap);
+        if (nb == NULL) return;
+        pb->buf = nb;
+        pb->capacity = cap;
+    }
+    memcpy(pb->buf + pb->length, tmp, (size_t)n);
+    pb->length += (size_t)n;
+    pb->buf[pb->length] = '\0';
+}
+
+char* vm_profile_report_top(int limit) {
+    int count = 0;
+    for (Obj* obj = objects; obj != NULL; obj = obj->next) {
+        if (obj->type == OBJ_FUNCTION) {
+            ObjFunction* fn = (ObjFunction*)obj;
+            if (fn->profile_calls > 0 || fn->profile_instructions > 0) count++;
+        }
+    }
+    ProfileEntry* entries = NULL;
+    if (count > 0) {
+        entries = (ProfileEntry*)malloc(sizeof(ProfileEntry) * (size_t)count);
+        if (entries == NULL) return NULL;
+    }
+    int idx = 0;
+    for (Obj* obj = objects; obj != NULL; obj = obj->next) {
+        if (obj->type != OBJ_FUNCTION) continue;
+        ObjFunction* fn = (ObjFunction*)obj;
+        if (fn->profile_calls <= 0 && fn->profile_instructions <= 0) continue;
+        const char* name = (fn->name != NULL && fn->name->length > 0) ? fn->name->chars : "<script>";
+        entries[idx].fn = fn;
+        entries[idx].name = name;
+        idx++;
+    }
+    if (count > 1) qsort(entries, (size_t)count, sizeof(ProfileEntry), profile_entry_cmp);
+
+    ProfileBuffer pb;
+    pb.buf = NULL;
+    pb.length = 0;
+    pb.capacity = 0;
+    profile_buffer_append(&pb, "Profile report (top by instructions):\n");
+    int show = count;
+    if (limit > 0 && show > limit) show = limit;
+    for (int i = 0; i < show; i++) {
+        profile_buffer_append(&pb, "%s calls=%lld instructions=%lld\n",
+                              entries[i].name,
+                              entries[i].fn->profile_calls,
+                              entries[i].fn->profile_instructions);
+    }
+    profile_buffer_append(&pb, "Total instructions: %lld\n", vm.profile_total_instructions);
+    profile_buffer_append(&pb, "Functions profiled: %d\n", count);
+    free(entries);
+    if (pb.buf == NULL) {
+        pb.buf = (char*)malloc(1);
+        if (pb.buf != NULL) pb.buf[0] = '\0';
+    }
+    return pb.buf;
 }
 
 bool vm_is_debug_paused(void) {
@@ -862,6 +979,10 @@ static InterpretResult run_inner(void) {
     } while (0)
 
     for (;;) {
+        if (vm.profile_enabled) {
+            frame->function->profile_instructions++;
+            vm.profile_total_instructions++;
+        }
         if (jts_memory_pressure()) collect_garbage();
 #ifdef DEBUG_TRACE_EXECUTION
         int tr_off = (int)(frame->ip - frame->function->chunk.code);

@@ -58,6 +58,8 @@ ObjFunction* new_function(void) {
     function->return_type = NULL;
     for (int i = 0; i < 8; i++) function->type_params[i] = NULL;
     for (int i = 0; i < 16; i++) function->param_types[i] = NULL;
+    function->profile_calls = 0;
+    function->profile_instructions = 0;
     init_chunk(&function->chunk);
     return function;
 }
