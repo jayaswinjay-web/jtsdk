@@ -135,6 +135,7 @@ static bool is_falsey(Value value) {
     if (IS_VOID(value)) return true;
     if (IS_BOOL(value)) return !AS_BOOL(value);
     if (IS_NUMBER(value)) return AS_NUMBER(value) == 0;
+    if (IS_INT(value)) return AS_INT(value) == 0;
     if (IS_STRING(value)) return AS_STRING(value)->length == 0;
     if (IS_LIST(value)) return AS_LIST(value)->count == 0;
     if (IS_SET(value)) return AS_SET(value)->count == 0;
@@ -163,6 +164,71 @@ static void runtime_error(const char* format, ...) {
     }
 
     reset_stack();
+}
+
+/* Catchable runtime error: if a try handler is active, unwinding to the
+   catch block with the formatted message pushed as the error value and
+   returns true (caller should break out of the current opcode). If no
+   handler is active, prints the error + stack trace (like runtime_error)
+   and returns false (caller should return INTERPRET_RUNTIME_ERROR). */
+static bool raise_error(CallFrame** frame_ptr, const char* format, ...) {
+    char msg[1024];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(msg, sizeof(msg), format, args);
+    va_end(args);
+
+    if (vm.handler_count > 0 && frame_ptr != NULL && *frame_ptr != NULL) {
+        Value err = OBJ_VAL(copy_string(msg, (int)strlen(msg)));
+        ExceptionHandler handler = vm.handlers[--vm.handler_count];
+        vm.stack_top = handler.saved_stack_top;
+        vm.frame_count = handler.saved_frame_count;
+        *frame_ptr = &vm.frames[vm.frame_count - 1];
+        (*frame_ptr)->ip = handler.handler_ip;
+        push(err);
+        return true;
+    }
+
+    fprintf(stderr, "%s\n", msg);
+    for (int i = vm.frame_count - 1; i >= 0; i--) {
+        CallFrame* f = &vm.frames[i];
+        ObjFunction* function = f->function;
+        size_t instruction = (size_t)(f->ip - function->chunk.code - 1);
+        fprintf(stderr, "[line %d] in ", function->chunk.lines[instruction]);
+        if (function->name != NULL) {
+            fprintf(stderr, "%s()\n", function->name->chars);
+        } else {
+            fprintf(stderr, "script\n");
+        }
+    }
+    reset_stack();
+    return false;
+}
+
+static bool int64_add_overflow(int64_t a, int64_t b) {
+    return (b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b);
+}
+static bool int64_sub_overflow(int64_t a, int64_t b) {
+    return (b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b);
+}
+static bool int64_mul_overflow(int64_t a, int64_t b) {
+    if (a == 0 || b == 0) return false;
+    uint64_t ua = a < 0 ? (uint64_t)(-(a + 1)) + 1 : (uint64_t)a;
+    uint64_t ub = b < 0 ? (uint64_t)(-(b + 1)) + 1 : (uint64_t)b;
+    uint64_t limit = ((a < 0) == (b < 0)) ? (uint64_t)INT64_MAX : (uint64_t)INT64_MAX + 1;
+    return ua > limit / ub;
+}
+
+static bool value_to_int64_exact(Value v, int64_t* out) {
+    if (IS_INT(v)) { *out = AS_INT(v); return true; }
+    if (IS_NUMBER(v)) {
+        double d = AS_NUMBER(v);
+        if (d == floor(d) && d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+            *out = (int64_t)d;
+            return true;
+        }
+    }
+    return false;
 }
 
 static ObjUpvalue* capture_upvalue(Value* local) {
@@ -194,7 +260,17 @@ static void close_upvalues(Value* last) {
     }
 }
 
+static char last_call_error[1024] = "";
+
+static void set_call_error(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    vsnprintf(last_call_error, sizeof(last_call_error), format, args);
+    va_end(args);
+}
+
 static bool call(Value callee, int arg_count) {
+    last_call_error[0] = '\0';
     ObjClosure* closure = NULL;
     ObjFunction* function;
     if (IS_CLOSURE(callee)) {
@@ -203,6 +279,7 @@ static bool call(Value callee, int arg_count) {
     } else if (IS_FUNCTION(callee)) {
         function = AS_FUNCTION(callee);
     } else {
+        set_call_error("Can only call functions.");
         return false;
     }
 
@@ -211,17 +288,17 @@ static bool call(Value callee, int arg_count) {
     if (max_arity < min_arity) max_arity = min_arity;
     if (arg_count < min_arity || arg_count > max_arity) {
         if (min_arity == max_arity) {
-            runtime_error("Expected %d arguments but got %d.",
+            set_call_error("Expected %d arguments but got %d.",
                           min_arity, arg_count);
         } else {
-            runtime_error("Expected %d to %d arguments but got %d.",
+            set_call_error("Expected %d to %d arguments but got %d.",
                           min_arity, max_arity, arg_count);
         }
         return false;
     }
 
     if (vm.frame_count == FRAMES_MAX) {
-        runtime_error("Stack overflow.");
+        set_call_error("Stack overflow.");
         return false;
     }
 
@@ -245,7 +322,7 @@ static bool call(Value callee, int arg_count) {
         generator->arg_count = padded;
         generator->args = (Value*)malloc(sizeof(Value) * padded);
         if (generator->args == NULL) {
-            runtime_error("Failed to allocate generator args");
+            set_call_error("Failed to allocate generator args");
             return false;
         }
         for (int i = 0; i < padded; i++) {
@@ -453,16 +530,17 @@ static InterpretResult run(void) {
 
 #define BINARY_OP(valueType, op) \
     do { \
-        if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) { \
-            runtime_error("Operands must be numbers."); \
+        if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) { \
+            if (raise_error(&frame, "Operands must be numbers.")) { break; } \
             return INTERPRET_RUNTIME_ERROR; \
         } \
-        double b = AS_NUMBER(pop()); \
-        double a = AS_NUMBER(pop()); \
+        double b = AS_NUMERIC(pop()); \
+        double a = AS_NUMERIC(pop()); \
         push(valueType(a op b)); \
     } while (0)
 
     for (;;) {
+        if (jts_memory_pressure()) collect_garbage();
 #ifdef DEBUG_TRACE_EXECUTION
         int tr_off = (int)(frame->ip - frame->function->chunk.code);
         disassemble_instruction(&frame->function->chunk, tr_off);
@@ -548,8 +626,7 @@ static InterpretResult run(void) {
             ObjString* name = READ_STRING();
             Value value;
             if (!table_get(&vm.globals, name, &value)) {
-                runtime_error("Undefined variable '%s'.", name->chars);
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Undefined variable '%s'.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             push(value);
             break;
@@ -583,14 +660,26 @@ static InterpretResult run(void) {
                 memcpy(chars + a->length, b->chars, b->length);
                 chars[length] = '\0';
                 push(OBJ_VAL(take_string(chars, length)));
-            } else if (IS_NUMBER(peek(0)) && IS_NUMBER(peek(1))) {
-                double b = AS_NUMBER(pop());
-                double a = AS_NUMBER(pop());
+            } else if ((IS_INT(peek(0)) || IS_INT(peek(1))) && IS_NUMERIC(peek(0)) && IS_NUMERIC(peek(1))) {
+                Value bv = pop();
+                Value av = pop();
+                int64_t ai, bi;
+                if (value_to_int64_exact(av, &ai) && value_to_int64_exact(bv, &bi)) {
+                    if (int64_add_overflow(ai, bi)) push(NUMBER_VAL((double)ai + (double)bi));
+                    else push(INT_VAL(ai + bi));
+                } else {
+                    push(NUMBER_VAL(AS_NUMERIC(av) + AS_NUMERIC(bv)));
+                }
+            } else if (IS_NUMERIC(peek(0)) && IS_NUMERIC(peek(1))) {
+                double b = AS_NUMERIC(pop());
+                double a = AS_NUMERIC(pop());
                 push(NUMBER_VAL(a + b));
-            } else if (IS_NUMBER(peek(0)) && IS_STRING(peek(1))) {
+            } else if (IS_NUMERIC(peek(0)) && IS_STRING(peek(1))) {
                 Value num_val = pop();
                 ObjString* str_val = AS_STRING(pop());
-                Value str_num = number_to_string(AS_NUMBER(num_val));
+                Value str_num;
+                if (IS_INT(num_val)) { char nb[32]; snprintf(nb, sizeof(nb), "%lld", (long long)AS_INT(num_val)); str_num = OBJ_VAL(copy_string(nb, (int)strlen(nb))); }
+                else str_num = number_to_string(AS_NUMERIC(num_val));
                 ObjString* s_num = AS_STRING(str_num);
                 int length = str_val->length + s_num->length;
                 char* chars = ALLOCATE(char, length + 1);
@@ -598,10 +687,12 @@ static InterpretResult run(void) {
                 memcpy(chars + str_val->length, s_num->chars, s_num->length);
                 chars[length] = '\0';
                 push(OBJ_VAL(take_string(chars, length)));
-            } else if (IS_STRING(peek(0)) && IS_NUMBER(peek(1))) {
+            } else if (IS_STRING(peek(0)) && IS_NUMERIC(peek(1))) {
                 ObjString* str_val = AS_STRING(pop());
                 Value num_val = pop();
-                Value str_num = number_to_string(AS_NUMBER(num_val));
+                Value str_num;
+                if (IS_INT(num_val)) { char nb[32]; snprintf(nb, sizeof(nb), "%lld", (long long)AS_INT(num_val)); str_num = OBJ_VAL(copy_string(nb, (int)strlen(nb))); }
+                else str_num = number_to_string(AS_NUMERIC(num_val));
                 ObjString* s_num = AS_STRING(str_num);
                 int length = s_num->length + str_val->length;
                 char* chars = ALLOCATE(char, length + 1);
@@ -610,8 +701,7 @@ static InterpretResult run(void) {
                 chars[length] = '\0';
                 push(OBJ_VAL(take_string(chars, length)));
             } else {
-                runtime_error("Operands must be two numbers, two strings, or a string and a number.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Operands must be two numbers, two strings, or a string and a number.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             break;
         }
@@ -619,8 +709,7 @@ static InterpretResult run(void) {
         case OP_SUBTRACT: {
             if (IS_SET(peek(0)) || IS_SET(peek(1))) {
                 if (!IS_SET(peek(0)) || !IS_SET(peek(1))) {
-                    runtime_error("Both operands must be sets for set difference.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Both operands must be sets for set difference.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 ObjSet* b = AS_SET(pop());
                 ObjSet* a = AS_SET(pop());
@@ -631,14 +720,26 @@ static InterpretResult run(void) {
                 push(OBJ_VAL(out));
                 break;
             }
+            if ((IS_INT(peek(0)) || IS_INT(peek(1))) && IS_NUMERIC(peek(0)) && IS_NUMERIC(peek(1))) {
+                Value bv = pop();
+                Value av = pop();
+                int64_t ai, bi;
+                if (value_to_int64_exact(av, &ai) && value_to_int64_exact(bv, &bi)) {
+                    if (int64_sub_overflow(ai, bi)) push(NUMBER_VAL((double)ai - (double)bi));
+                    else push(INT_VAL(ai - bi));
+                } else {
+                    push(NUMBER_VAL(AS_NUMERIC(av) - AS_NUMERIC(bv)));
+                }
+                break;
+            }
             BINARY_OP(NUMBER_VAL, -);
             break;
         }
         case OP_MULTIPLY: {
-            if (IS_STRING(peek(0)) && IS_NUMBER(peek(1))) {
+            if (IS_STRING(peek(0)) && IS_NUMERIC(peek(1))) {
                 ObjString* str = AS_STRING(pop());
                 Value num = pop();
-                int n = (int)AS_NUMBER(num);
+                int n = (int)AS_NUMERIC(num);
                 if (n < 0) n = 0;
                 int total = str->length * n;
                 if (total == 0 || n == 0) {
@@ -652,10 +753,10 @@ static InterpretResult run(void) {
                     push(OBJ_VAL(take_string(chars, total)));
                 }
                 break;
-            } else if (IS_NUMBER(peek(0)) && IS_STRING(peek(1))) {
+            } else if (IS_NUMERIC(peek(0)) && IS_STRING(peek(1))) {
                 Value num = pop();
                 ObjString* str = AS_STRING(pop());
-                int n = (int)AS_NUMBER(num);
+                int n = (int)AS_NUMERIC(num);
                 if (n < 0) n = 0;
                 int total = str->length * n;
                 if (total == 0 || n == 0) {
@@ -667,6 +768,18 @@ static InterpretResult run(void) {
                     }
                     chars[total] = '\0';
                     push(OBJ_VAL(take_string(chars, total)));
+                }
+                break;
+            }
+            if ((IS_INT(peek(0)) || IS_INT(peek(1))) && IS_NUMERIC(peek(0)) && IS_NUMERIC(peek(1))) {
+                Value bv = pop();
+                Value av = pop();
+                int64_t ai, bi;
+                if (value_to_int64_exact(av, &ai) && value_to_int64_exact(bv, &bi)) {
+                    if (int64_mul_overflow(ai, bi)) push(NUMBER_VAL((double)ai * (double)bi));
+                    else push(INT_VAL(ai * bi));
+                } else {
+                    push(NUMBER_VAL(AS_NUMERIC(av) * AS_NUMERIC(bv)));
                 }
                 break;
             }
@@ -674,14 +787,32 @@ static InterpretResult run(void) {
             break;
         }
         case OP_DIVIDE: {
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            double b = AS_NUMBER(pop());
-            double a = AS_NUMBER(pop());
+            if ((IS_INT(peek(0)) || IS_INT(peek(1))) && IS_NUMERIC(peek(0)) && IS_NUMERIC(peek(1))) {
+                Value bv = pop();
+                Value av = pop();
+                int64_t ai, bi;
+                if (value_to_int64_exact(av, &ai) && value_to_int64_exact(bv, &bi)) {
+                    if (bi == 0) {
+                        if (raise_error(&frame, "Division by zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
+                    }
+                    if (ai == INT64_MIN && bi == -1) push(NUMBER_VAL(9223372036854775808.0));
+                    else push(INT_VAL(ai / bi));
+                } else {
+                    double bd = AS_NUMERIC(bv);
+                    if (bd == 0) {
+                        if (raise_error(&frame, "Division by zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
+                    }
+                    push(NUMBER_VAL(AS_NUMERIC(av) / bd));
+                }
+                break;
+            }
+            double b = AS_NUMERIC(pop());
+            double a = AS_NUMERIC(pop());
             if (b == 0) {
-                Value err = OBJ_VAL(copy_string("Division by zero.", 16));
+                Value err = OBJ_VAL(copy_string("Division by zero.", 17));
                 if (vm.handler_count > 0) {
                     ExceptionHandler handler = vm.handlers[--vm.handler_count];
                     vm.stack_top = handler.saved_stack_top;
@@ -691,22 +822,39 @@ static InterpretResult run(void) {
                     push(err);
                     break;
                 }
-                runtime_error("Division by zero.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Division by zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             push(NUMBER_VAL(a / b));
             break;
         }
 
         case OP_MODULO: {
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            double b = AS_NUMBER(pop());
-            double a = AS_NUMBER(pop());
+            if ((IS_INT(peek(0)) || IS_INT(peek(1))) && IS_NUMERIC(peek(0)) && IS_NUMERIC(peek(1))) {
+                Value bv = pop();
+                Value av = pop();
+                int64_t ai, bi;
+                if (value_to_int64_exact(av, &ai) && value_to_int64_exact(bv, &bi)) {
+                    if (bi == 0) {
+                        if (raise_error(&frame, "Division by zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
+                    }
+                    if (ai == INT64_MIN && bi == -1) push(INT_VAL(0));
+                    else push(INT_VAL(ai % bi));
+                } else {
+                    double bd = AS_NUMERIC(bv);
+                    if (bd == 0) {
+                        if (raise_error(&frame, "Division by zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
+                    }
+                    push(NUMBER_VAL(fmod(AS_NUMERIC(av), bd)));
+                }
+                break;
+            }
+            double b = AS_NUMERIC(pop());
+            double a = AS_NUMERIC(pop());
             if (b == 0) {
-                Value err = OBJ_VAL(copy_string("Division by zero.", 16));
+                Value err = OBJ_VAL(copy_string("Division by zero.", 17));
                 if (vm.handler_count > 0) {
                     ExceptionHandler handler = vm.handlers[--vm.handler_count];
                     vm.stack_top = handler.saved_stack_top;
@@ -716,33 +864,54 @@ static InterpretResult run(void) {
                     push(err);
                     break;
                 }
-                runtime_error("Division by zero.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Division by zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             push(NUMBER_VAL(fmod(a, b)));
             break;
         }
 
         case OP_POWER: {
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            double b = AS_NUMBER(pop());
-            double a = AS_NUMBER(pop());
+            double b = AS_NUMERIC(pop());
+            double a = AS_NUMERIC(pop());
             push(NUMBER_VAL(pow(a, b)));
             break;
         }
 
         case OP_FLOOR_DIV: {
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            double b = AS_NUMBER(pop());
-            double a = AS_NUMBER(pop());
+            if ((IS_INT(peek(0)) || IS_INT(peek(1))) && IS_NUMERIC(peek(0)) && IS_NUMERIC(peek(1))) {
+                Value bv = pop();
+                Value av = pop();
+                int64_t ai, bi;
+                if (value_to_int64_exact(av, &ai) && value_to_int64_exact(bv, &bi)) {
+                    if (bi == 0) {
+                        if (raise_error(&frame, "Division by zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
+                    }
+                    if (ai == INT64_MIN && bi == -1) {
+                        push(NUMBER_VAL(9223372036854775808.0));
+                    } else {
+                        int64_t q = ai / bi;
+                        if ((ai % bi) != 0 && ((ai < 0) != (bi < 0))) q--;
+                        push(INT_VAL(q));
+                    }
+                } else {
+                    double bd = AS_NUMERIC(bv);
+                    if (bd == 0) {
+                        if (raise_error(&frame, "Division by zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
+                    }
+                    push(NUMBER_VAL(floor(AS_NUMERIC(av) / bd)));
+                }
+                break;
+            }
+            double b = AS_NUMERIC(pop());
+            double a = AS_NUMERIC(pop());
             if (b == 0) {
-                Value err = OBJ_VAL(copy_string("Division by zero.", 16));
+                Value err = OBJ_VAL(copy_string("Division by zero.", 17));
                 if (vm.handler_count > 0) {
                     ExceptionHandler handler = vm.handlers[--vm.handler_count];
                     vm.stack_top = handler.saved_stack_top;
@@ -752,8 +921,7 @@ static InterpretResult run(void) {
                     push(err);
                     break;
                 }
-                runtime_error("Division by zero.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Division by zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             push(NUMBER_VAL(floor(a / b)));
             break;
@@ -762,8 +930,7 @@ static InterpretResult run(void) {
         case OP_BIT_AND: {
             if (IS_SET(peek(0)) || IS_SET(peek(1))) {
                 if (!IS_SET(peek(0)) || !IS_SET(peek(1))) {
-                    runtime_error("Both operands must be sets for set intersection.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Both operands must be sets for set intersection.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 ObjSet* b = AS_SET(pop());
                 ObjSet* a = AS_SET(pop());
@@ -774,12 +941,12 @@ static InterpretResult run(void) {
                 push(OBJ_VAL(out));
                 break;
             }
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            long long b = (long long)AS_NUMBER(pop());
-            long long a = (long long)AS_NUMBER(pop());
+            if (IS_INT(peek(0)) && IS_INT(peek(1))) { int64_t b = AS_INT(pop()); int64_t a = AS_INT(pop()); push(INT_VAL(a & b)); break; }
+            long long b = (long long)AS_NUMERIC(pop());
+            long long a = (long long)AS_NUMERIC(pop());
             push(NUMBER_VAL((double)(a & b)));
             break;
         }
@@ -787,8 +954,7 @@ static InterpretResult run(void) {
         case OP_BIT_OR: {
             if (IS_SET(peek(0)) || IS_SET(peek(1))) {
                 if (!IS_SET(peek(0)) || !IS_SET(peek(1))) {
-                    runtime_error("Both operands must be sets for set union.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Both operands must be sets for set union.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 ObjSet* b = AS_SET(pop());
                 ObjSet* a = AS_SET(pop());
@@ -798,12 +964,12 @@ static InterpretResult run(void) {
                 push(OBJ_VAL(out));
                 break;
             }
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            long long b = (long long)AS_NUMBER(pop());
-            long long a = (long long)AS_NUMBER(pop());
+            if (IS_INT(peek(0)) && IS_INT(peek(1))) { int64_t b = AS_INT(pop()); int64_t a = AS_INT(pop()); push(INT_VAL(a | b)); break; }
+            long long b = (long long)AS_NUMERIC(pop());
+            long long a = (long long)AS_NUMERIC(pop());
             push(NUMBER_VAL((double)(a | b)));
             break;
         }
@@ -811,8 +977,7 @@ static InterpretResult run(void) {
         case OP_BIT_XOR: {
             if (IS_SET(peek(0)) || IS_SET(peek(1))) {
                 if (!IS_SET(peek(0)) || !IS_SET(peek(1))) {
-                    runtime_error("Both operands must be sets for symmetric difference.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Both operands must be sets for symmetric difference.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 ObjSet* b = AS_SET(pop());
                 ObjSet* a = AS_SET(pop());
@@ -826,62 +991,81 @@ static InterpretResult run(void) {
                 push(OBJ_VAL(out));
                 break;
             }
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            long long b = (long long)AS_NUMBER(pop());
-            long long a = (long long)AS_NUMBER(pop());
+            if (IS_INT(peek(0)) && IS_INT(peek(1))) { int64_t b = AS_INT(pop()); int64_t a = AS_INT(pop()); push(INT_VAL(a ^ b)); break; }
+            long long b = (long long)AS_NUMERIC(pop());
+            long long a = (long long)AS_NUMERIC(pop());
             push(NUMBER_VAL((double)(a ^ b)));
             break;
         }
 
         case OP_BIT_NOT: {
-            if (!IS_NUMBER(peek(0))) {
-                runtime_error("Operand must be a number.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0))) {
+                if (raise_error(&frame, "Operand must be a number.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            long long a = (long long)AS_NUMBER(pop());
+            if (IS_INT(peek(0))) { int64_t a = AS_INT(pop()); push(INT_VAL(~a)); break; }
+            long long a = (long long)AS_NUMERIC(pop());
             push(NUMBER_VAL((double)(~a)));
             break;
         }
 
         case OP_SHIFT_LEFT: {
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            long long b = (long long)AS_NUMBER(pop());
-            long long a = (long long)AS_NUMBER(pop());
+            if (IS_INT(peek(0)) && IS_INT(peek(1))) {
+                int64_t b = AS_INT(pop());
+                int64_t a = AS_INT(pop());
+                if (b < 0 || b >= 64) {
+                    if (raise_error(&frame, "Shift amount out of range.")) { break; } return INTERPRET_RUNTIME_ERROR;
+                }
+                push(INT_VAL((int64_t)((uint64_t)a << (unsigned)b)));
+                break;
+            }
+            long long b = (long long)AS_NUMERIC(pop());
+            long long a = (long long)AS_NUMERIC(pop());
             if (b < 0 || b >= 64) {
-                runtime_error("Shift amount out of range.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Shift amount out of range.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             push(NUMBER_VAL((double)(a << b)));
             break;
         }
 
         case OP_SHIFT_RIGHT: {
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            long long b = (long long)AS_NUMBER(pop());
-            long long a = (long long)AS_NUMBER(pop());
+            if (IS_INT(peek(0)) && IS_INT(peek(1))) {
+                int64_t b = AS_INT(pop());
+                int64_t a = AS_INT(pop());
+                if (b < 0 || b >= 64) {
+                    if (raise_error(&frame, "Shift amount out of range.")) { break; } return INTERPRET_RUNTIME_ERROR;
+                }
+                push(INT_VAL(a >> b));
+                break;
+            }
+            long long b = (long long)AS_NUMERIC(pop());
+            long long a = (long long)AS_NUMERIC(pop());
             if (b < 0 || b >= 64) {
-                runtime_error("Shift amount out of range.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Shift amount out of range.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             push(NUMBER_VAL((double)(a >> b)));
             break;
         }
 
         case OP_NEGATE: {
-            if (!IS_NUMBER(peek(0))) {
-                runtime_error("Operand must be a number.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(peek(0))) {
+                if (raise_error(&frame, "Operand must be a number.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            push(NUMBER_VAL(-AS_NUMBER(pop())));
+            if (IS_INT(peek(0))) {
+                int64_t a = AS_INT(pop());
+                if (a == INT64_MIN) push(NUMBER_VAL(9223372036854775808.0));
+                else push(INT_VAL(-a));
+                break;
+            }
+            push(NUMBER_VAL(-AS_NUMERIC(pop())));
             break;
         }
 
@@ -914,7 +1098,8 @@ static InterpretResult run(void) {
                 switch (a.type) {
                     case VAL_VOID:    identical = true; break;
                     case VAL_BOOL:   identical = AS_BOOL(a) == AS_BOOL(b); break;
-                    case VAL_NUMBER: identical = AS_NUMBER(a) == AS_NUMBER(b); break;
+                    case VAL_NUMBER: identical = AS_NUMERIC(a) == AS_NUMERIC(b); break;
+                    case VAL_INT:    identical = AS_INT(a) == AS_INT(b); break;
                     case VAL_OBJ:    identical = AS_OBJ(a) == AS_OBJ(b); break;
                 }
             }
@@ -944,12 +1129,24 @@ static InterpretResult run(void) {
                 push(BOOL_VAL(result));
                 break;
             }
-            if (!IS_NUMBER(peek(0)) || !IS_NUMBER(peek(1))) {
-                runtime_error("Operands must be numbers or strings.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (IS_INT(peek(0)) && IS_INT(peek(1))) {
+                int64_t b = AS_INT(pop());
+                int64_t a = AS_INT(pop());
+                bool result;
+                switch (instruction) {
+                    case OP_GREATER:      result = a > b; break;
+                    case OP_LESS:         result = a < b; break;
+                    case OP_GREATER_EQUAL: result = a >= b; break;
+                    default:              result = a <= b; break;
+                }
+                push(BOOL_VAL(result));
+                break;
             }
-            double b = AS_NUMBER(pop());
-            double a = AS_NUMBER(pop());
+            if (!IS_NUMERIC(peek(0)) || !IS_NUMERIC(peek(1))) {
+                if (raise_error(&frame, "Operands must be numbers or strings.")) { break; } return INTERPRET_RUNTIME_ERROR;
+            }
+            double b = AS_NUMERIC(pop());
+            double a = AS_NUMERIC(pop());
             bool result;
             switch (instruction) {
                 case OP_GREATER:      result = a > b; break;
@@ -996,8 +1193,7 @@ static InterpretResult run(void) {
             } else if (IS_SET(container)) {
                 found = set_contains(AS_SET(container), item);
             } else {
-                runtime_error("Right operand of 'in' must be a list, string, dict, or set.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Right operand of 'in' must be a list, string, dict, or set.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             push(BOOL_VAL(found));
             break;
@@ -1007,11 +1203,13 @@ static InterpretResult run(void) {
             Value message = pop();
             Value condition = pop();
             if (is_falsey(condition)) {
+                bool caught;
                 if (IS_STRING(message) && AS_STRING(message)->length > 0) {
-                    runtime_error("Assertion failed: %s", AS_CSTRING(message));
+                    caught = raise_error(&frame, "Assertion failed: %s", AS_CSTRING(message));
                 } else {
-                    runtime_error("Assertion failed.");
+                    caught = raise_error(&frame, "Assertion failed.");
                 }
+                if (caught) { break; }
                 return INTERPRET_RUNTIME_ERROR;
             }
             break;
@@ -1073,14 +1271,14 @@ static InterpretResult run(void) {
                             vm.stack_top--;
                             vm.stack[receiver_idx - 1] = member;
                             if (!call(member, m_argc)) {
-                                return INTERPRET_RUNTIME_ERROR;
+                                if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
                             }
                             frame = &vm.frames[vm.frame_count - 1];
                         } else if (IS_STRING(member)) {
                             Value result;
                             Value* m_args = &vm.stack[receiver_idx + 1];
                             if (!call_native(AS_CSTRING(member), m_argc, m_args, &result)) {
-                                return INTERPRET_RUNTIME_ERROR;
+                                if (raise_error(&frame, "%s", native_last_error()[0] ? native_last_error() : "Native call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
                             }
                             vm.stack_top -= arg_count + 1;
                             push(result);
@@ -1088,24 +1286,28 @@ static InterpretResult run(void) {
                             Value result;
                             Value* m_args = &vm.stack[receiver_idx + 1];
                             if (!AS_NATIVE(member)->function(m_argc, m_args, &result)) {
-                                return INTERPRET_RUNTIME_ERROR;
+                                if (raise_error(&frame, "%s", native_last_error()[0] ? native_last_error() : "Native call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
                             }
                             vm.stack_top -= arg_count + 1;
                             push(result);
                         } else {
-                            runtime_error("Namespace member '%s' is not callable.", name->chars);
-                            return INTERPRET_RUNTIME_ERROR;
+                            if (raise_error(&frame, "Namespace member '%s' is not callable.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
                         }
                         break;
                     }
                 }
 
                 Value result;
+                native_clear_last_error();
                 if (call_native(name->chars, arg_count,
                                 vm.stack_top - arg_count, &result)) {
                     vm.stack_top -= arg_count + 1;
                     push(result);
                     break;
+                }
+                if (native_exists(name->chars)) {
+                    if (raise_error(&frame, "%s", native_last_error()[0] ? native_last_error() : "Native call failed.")) { break; }
+                    return INTERPRET_RUNTIME_ERROR;
                 }
             }
 
@@ -1113,7 +1315,7 @@ static InterpretResult run(void) {
                 ObjBoundMethod* bound = AS_BOUND_METHOD(callee);
                 vm.stack_top[-arg_count - 1] = bound->receiver;
                 if (!call(bound->method, arg_count)) {
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 frame = &vm.frames[vm.frame_count - 1];
                 break;
@@ -1121,12 +1323,11 @@ static InterpretResult run(void) {
 
             if (!IS_OBJ(callee) ||
                 (AS_OBJ(callee)->type != OBJ_FUNCTION && AS_OBJ(callee)->type != OBJ_CLOSURE)) {
-                runtime_error("Can only call functions.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Can only call functions.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
 
             if (!call(callee, arg_count)) {
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             frame = &vm.frames[vm.frame_count - 1];
             break;
@@ -1191,7 +1392,7 @@ static InterpretResult run(void) {
 
         case OP_DICT: {
             ObjDict* dict = new_dict();
-            int pair_count = (int)AS_NUMBER(pop());
+            int pair_count = (int)AS_NUMERIC(pop());
             for (int i = 0; i < pair_count; i++) {
                 Value value = pop();
                 ObjString* key = AS_STRING(pop());
@@ -1204,21 +1405,22 @@ static InterpretResult run(void) {
         case OP_INDEX: {
             Value index = pop();
             Value obj = pop();
-            if (IS_STRING(obj) && IS_NUMBER(index)) {
+            if (IS_STRING(obj) && IS_NUMERIC(index)) {
                 ObjString* str = AS_STRING(obj);
-                int i = (int)AS_NUMBER(index);
-                if (i < 0) i += str->length;
-                if (i < 0 || i >= str->length) {
-                    runtime_error("String index out of bounds.");
-                    return INTERPRET_RUNTIME_ERROR;
+                int cp_count = jts_utf8_count(str->chars, str->length);
+                int i = (int)AS_NUMERIC(index);
+                if (i < 0) i += cp_count;
+                if (i < 0 || i >= cp_count) {
+                    if (raise_error(&frame, "String index out of bounds.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
-                push(OBJ_VAL(copy_string(&str->chars[i], 1)));
+                int off = jts_utf8_offset(str->chars, str->length, i);
+                int end_off = jts_utf8_offset(str->chars, str->length, i + 1);
+                push(OBJ_VAL(copy_string(&str->chars[off], end_off - off)));
                 break;
             }
             if (IS_DICT(obj)) {
                 if (!IS_STRING(index)) {
-                    runtime_error("Dict key must be a string.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Dict key must be a string.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 Value result;
                 if (!dict_get(AS_DICT(obj), AS_STRING(index), &result)) {
@@ -1229,19 +1431,16 @@ static InterpretResult run(void) {
                 break;
             }
             if (!IS_OBJ(obj) || !IS_LIST(obj)) {
-                runtime_error("Can only index lists.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Can only index lists.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            if (!IS_NUMBER(index)) {
-                runtime_error("List index must be a number.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(index)) {
+                if (raise_error(&frame, "List index must be a number.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            int i = (int)AS_NUMBER(index);
+            int i = (int)AS_NUMERIC(index);
             ObjList* list = AS_LIST(obj);
             if (i < 0) i += list->count;
             if (i < 0 || i >= list->count) {
-                runtime_error("List index out of bounds.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "List index out of bounds.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             push(list_get(list, i));
             break;
@@ -1253,27 +1452,23 @@ static InterpretResult run(void) {
             Value obj = pop();
             if (IS_DICT(obj)) {
                 if (!IS_STRING(index)) {
-                    runtime_error("Dict key must be a string.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Dict key must be a string.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 dict_set(AS_DICT(obj), AS_STRING(index), value);
                 push(value);
                 break;
             }
             if (!IS_OBJ(obj) || !IS_LIST(obj)) {
-                runtime_error("Can only index lists and dicts.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Can only index lists and dicts.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            if (!IS_NUMBER(index)) {
-                runtime_error("List index must be a number.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(index)) {
+                if (raise_error(&frame, "List index must be a number.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            int i = (int)AS_NUMBER(index);
+            int i = (int)AS_NUMERIC(index);
             ObjList* list = AS_LIST(obj);
             if (i < 0) i += list->count;
             if (!list_set(list, i, value)) {
-                runtime_error("List index out of bounds.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "List index out of bounds.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             push(value);
             break;
@@ -1290,29 +1485,24 @@ static InterpretResult run(void) {
             Value obj = pop();
             if (IS_DICT(obj)) {
                 if (!IS_STRING(index)) {
-                    runtime_error("Dict key must be a string.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Dict key must be a string.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 if (!table_delete(&AS_DICT(obj)->entries, AS_STRING(index))) {
-                    runtime_error("Dict key not found.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Dict key not found.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 break;
             }
             if (!IS_OBJ(obj) || !IS_LIST(obj)) {
-                runtime_error("Can only delete from lists or dicts.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Can only delete from lists or dicts.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            if (!IS_NUMBER(index)) {
-                runtime_error("List index must be a number.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(index)) {
+                if (raise_error(&frame, "List index must be a number.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             ObjList* list = AS_LIST(obj);
-            int i = (int)AS_NUMBER(index);
+            int i = (int)AS_NUMERIC(index);
             if (i < 0) i += list->count;
             if (i < 0 || i >= list->count) {
-                runtime_error("List index out of bounds.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "List index out of bounds.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             for (int j = i; j < list->count - 1; j++) {
                 list->values[j] = list->values[j + 1];
@@ -1328,29 +1518,27 @@ static InterpretResult run(void) {
             Value obj = pop();
             int len = 0;
             if (IS_STRING(obj)) {
-                len = AS_STRING(obj)->length;
+                len = jts_utf8_count(AS_STRING(obj)->chars, AS_STRING(obj)->length);
             } else if (IS_LIST(obj)) {
                 len = AS_LIST(obj)->count;
             } else {
-                runtime_error("Can only slice strings and lists.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Can only slice strings and lists.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            int step = IS_NUMBER(step_v) ? (int)AS_NUMBER(step_v) : 1;
+            int step = IS_NUMERIC(step_v) ? (int)AS_NUMERIC(step_v) : 1;
             if (step == 0) {
-                runtime_error("Slice step cannot be zero.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Slice step cannot be zero.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             int start, end;
             if (step > 0) {
-                start = IS_NUMBER(start_v) ? (int)AS_NUMBER(start_v) : 0;
-                end = IS_NUMBER(end_v) ? (int)AS_NUMBER(end_v) : len;
+                start = IS_NUMERIC(start_v) ? (int)AS_NUMERIC(start_v) : 0;
+                end = IS_NUMERIC(end_v) ? (int)AS_NUMERIC(end_v) : len;
                 if (start < 0) start += len;
                 if (end < 0) end += len;
                 if (start < 0) start = 0;
                 if (end > len) end = len;
             } else {
-                start = IS_NUMBER(start_v) ? (int)AS_NUMBER(start_v) : len - 1;
-                end = IS_NUMBER(end_v) ? (int)AS_NUMBER(end_v) : -len - 1;
+                start = IS_NUMERIC(start_v) ? (int)AS_NUMERIC(start_v) : len - 1;
+                end = IS_NUMERIC(end_v) ? (int)AS_NUMERIC(end_v) : -len - 1;
                 if (start < 0) start += len;
                 if (end < 0) end += len;
                 if (start >= len) start = len - 1;
@@ -1358,12 +1546,16 @@ static InterpretResult run(void) {
             }
             if (IS_STRING(obj)) {
                 ObjString* str = AS_STRING(obj);
-                int cap = len + 1;
+                int cap = str->length + 1;
                 char* chars = ALLOCATE(char, cap);
                 int count = 0;
                 for (int i = start; step > 0 ? i < end : i > end; i += step) {
                     if (i < 0 || i >= len) break;
-                    chars[count++] = str->chars[i];
+                    int off = jts_utf8_offset(str->chars, str->length, i);
+                    int eoff = jts_utf8_offset(str->chars, str->length, i + 1);
+                    int clen = eoff - off;
+                    memcpy(chars + count, str->chars + off, clen);
+                    count += clen;
                 }
                 chars[count] = '\0';
                 push(OBJ_VAL(take_string(chars, count)));
@@ -1382,7 +1574,8 @@ static InterpretResult run(void) {
         case OP_LEN: {
             Value obj = pop();
             if (IS_STRING(obj)) {
-                push(NUMBER_VAL((double)AS_STRING(obj)->length));
+                ObjString* s = AS_STRING(obj);
+                push(NUMBER_VAL((double)jts_utf8_count(s->chars, s->length)));
             } else if (IS_LIST(obj)) {
                 push(NUMBER_VAL((double)AS_LIST(obj)->count));
             } else if (IS_DICT(obj)) {
@@ -1394,8 +1587,7 @@ static InterpretResult run(void) {
             } else if (IS_MATRIX(obj)) {
                 push(NUMBER_VAL((double)(AS_MATRIX(obj)->rows * AS_MATRIX(obj)->cols)));
             } else {
-                runtime_error("Cannot get length of this value.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Cannot get length of this value.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             break;
         }
@@ -1403,25 +1595,25 @@ static InterpretResult run(void) {
         case OP_ITER_VALUE: {
             Value index = pop();
             Value iterable = pop();
-            if (!IS_NUMBER(index)) {
-                runtime_error("Iterator index must be a number.");
-                return INTERPRET_RUNTIME_ERROR;
+            if (!IS_NUMERIC(index)) {
+                if (raise_error(&frame, "Iterator index must be a number.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            int i = (int)AS_NUMBER(index);
+            int i = (int)AS_NUMERIC(index);
             if (IS_LIST(iterable)) {
                 ObjList* list = AS_LIST(iterable);
                 if (i < 0 || i >= list->count) {
-                    runtime_error("List index out of bounds.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "List index out of bounds.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 push(list->values[i]);
             } else if (IS_STRING(iterable)) {
                 ObjString* str = AS_STRING(iterable);
-                if (i < 0 || i >= str->length) {
-                    runtime_error("String index out of bounds.");
-                    return INTERPRET_RUNTIME_ERROR;
+                int cp_count = jts_utf8_count(str->chars, str->length);
+                if (i < 0 || i >= cp_count) {
+                    if (raise_error(&frame, "String index out of bounds.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
-                push(OBJ_VAL(copy_string(&str->chars[i], 1)));
+                int off = jts_utf8_offset(str->chars, str->length, i);
+                int eoff = jts_utf8_offset(str->chars, str->length, i + 1);
+                push(OBJ_VAL(copy_string(&str->chars[off], eoff - off)));
             } else if (IS_DICT(iterable)) {
                 ObjDict* dict = AS_DICT(iterable);
                 int found = -1;
@@ -1436,20 +1628,17 @@ static InterpretResult run(void) {
                     }
                 }
                 if (found == -1) {
-                    runtime_error("Dict index out of bounds.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Dict index out of bounds.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 push(OBJ_VAL(dict->entries.entries[found].key));
             } else if (IS_SET(iterable)) {
                 ObjSet* set = AS_SET(iterable);
                 if (i < 0 || i >= set->count) {
-                    runtime_error("Set index out of bounds.");
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Set index out of bounds.")) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 push(set->values[i]);
             } else {
-                runtime_error("Cannot iterate over this value.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Cannot iterate over this value.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             break;
         }
@@ -1458,13 +1647,11 @@ static InterpretResult run(void) {
             int count = READ_BYTE();
             Value list_v = pop();
             if (!IS_LIST(list_v)) {
-                runtime_error("Cannot unpack a non-list value.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Cannot unpack a non-list value.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             ObjList* list = AS_LIST(list_v);
             if (list->count != count) {
-                runtime_error("Cannot unpack %d values into %d targets.", list->count, count);
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Cannot unpack %d values into %d targets.", list->count, count)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             for (int i = 0; i < count; i++) {
                 push(list->values[i]);
@@ -1476,8 +1663,7 @@ static InterpretResult run(void) {
             Value element = pop();
             Value list_v = peek(0);
             if (!IS_LIST(list_v)) {
-                runtime_error("Cannot append to a non-list value.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Cannot append to a non-list value.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             list_append(AS_LIST(list_v), element);
             break;
@@ -1489,13 +1675,11 @@ static InterpretResult run(void) {
         }
 
         case OP_BREAK: {
-            runtime_error("break reached outside of loop patching.");
-            return INTERPRET_RUNTIME_ERROR;
+            if (raise_error(&frame, "break reached outside of loop patching.")) { break; } return INTERPRET_RUNTIME_ERROR;
         }
 
         case OP_CONTINUE: {
-            runtime_error("continue reached outside of loop patching.");
-            return INTERPRET_RUNTIME_ERROR;
+            if (raise_error(&frame, "continue reached outside of loop patching.")) { break; } return INTERPRET_RUNTIME_ERROR;
         }
 
         case OP_SWAP: {
@@ -1559,8 +1743,7 @@ static InterpretResult run(void) {
             Value superclass_val = peek(0);
             Value subclass_val = peek(1);
             if (!IS_CLASS(superclass_val)) {
-                runtime_error("Superclass must be a class.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Superclass must be a class.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             ObjClass* super = AS_CLASS(superclass_val);
             ObjClass* subclass = AS_CLASS(subclass_val);
@@ -1597,12 +1780,10 @@ static InterpretResult run(void) {
                         break;
                     }
                 }
-                runtime_error("Undefined member '%s' in namespace.", name->chars);
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Undefined member '%s' in namespace.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             if (!IS_OBJ(obj)) {
-                runtime_error("Only instances have properties.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Only instances have properties.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             if (AS_OBJ(obj)->type == OBJ_INSTANCE) {
                 ObjInstance* instance = AS_INSTANCE(obj);
@@ -1619,19 +1800,16 @@ static InterpretResult run(void) {
                     push(OBJ_VAL(bound));
                     break;
                 }
-                runtime_error("Undefined property '%s'.", name->chars);
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Undefined property '%s'.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
-            runtime_error("Only instances have properties.");
-            return INTERPRET_RUNTIME_ERROR;
+            if (raise_error(&frame, "Only instances have properties.")) { break; } return INTERPRET_RUNTIME_ERROR;
         }
 
         case OP_SET_PROPERTY: {
             ObjString* name = READ_STRING();
             Value obj = peek(1);
             if (!IS_OBJ(obj) || AS_OBJ(obj)->type != OBJ_INSTANCE) {
-                runtime_error("Only instances have fields.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Only instances have fields.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             ObjInstance* instance = AS_INSTANCE(obj);
             table_set(&instance->fields, name, peek(0));
@@ -1656,21 +1834,20 @@ static InterpretResult run(void) {
                     }
                 }
                 if (!found) {
-                    runtime_error("Undefined member '%s' in namespace.", method_name->chars);
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Undefined member '%s' in namespace.", method_name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 int base = (int)(vm.stack_top - vm.stack) - arg_count - 1;
                 if (IS_FUNCTION(method_val) || IS_CLOSURE(method_val)) {
                     vm.stack[base] = method_val;
                     if (!call(method_val, arg_count)) {
-                        return INTERPRET_RUNTIME_ERROR;
+                        if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
                     }
                     frame = &vm.frames[vm.frame_count - 1];
                 } else if (IS_STRING(method_val)) {
                     Value result;
                     if (!call_native(AS_CSTRING(method_val), arg_count,
                                      vm.stack_top - arg_count, &result)) {
-                        return INTERPRET_RUNTIME_ERROR;
+                        if (raise_error(&frame, "%s", native_last_error()[0] ? native_last_error() : "Native call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
                     }
                     vm.stack_top -= arg_count + 1;
                     push(result);
@@ -1678,25 +1855,22 @@ static InterpretResult run(void) {
                     ObjNative* nat = AS_NATIVE(method_val);
                     Value result;
                     if (!nat->function(arg_count, &vm.stack[base + 1], &result)) {
-                        return INTERPRET_RUNTIME_ERROR;
+                        if (raise_error(&frame, "%s", native_last_error()[0] ? native_last_error() : "Native call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
                     }
                     vm.stack_top = &vm.stack[base];
                     push(result);
                 } else {
-                    runtime_error("Namespace member '%s' is not callable.", method_name->chars);
-                    return INTERPRET_RUNTIME_ERROR;
+                    if (raise_error(&frame, "Namespace member '%s' is not callable.", method_name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
                 }
                 break;
             }
             if (!IS_OBJ(receiver) || AS_OBJ(receiver)->type != OBJ_INSTANCE) {
-                runtime_error("Only instances have methods.");
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Only instances have methods.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             ObjInstance* instance = AS_INSTANCE(receiver);
             Value method_val;
             if (!table_get(&instance->klass->methods, method_name, &method_val)) {
-                runtime_error("Undefined method '%s'.", method_name->chars);
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Undefined method '%s'.", method_name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             int base = (int)(vm.stack_top - vm.stack) - arg_count - 1;
             for (int i = arg_count; i >= 0; i--) {
@@ -1705,7 +1879,7 @@ static InterpretResult run(void) {
             vm.stack[base] = method_val;
             vm.stack_top++;
             if (!call(method_val, arg_count + 1)) {
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             frame = &vm.frames[vm.frame_count - 1];
             break;
@@ -1715,12 +1889,10 @@ static InterpretResult run(void) {
             ObjString* name = READ_STRING();
             Value klass_val;
             if (!table_get(&vm.globals, name, &klass_val)) {
-                runtime_error("Undefined class '%s'.", name->chars);
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Undefined class '%s'.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             if (!IS_CLASS(klass_val)) {
-                runtime_error("'%s' is not a class.", name->chars);
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "'%s' is not a class.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             ObjInstance* instance = new_instance(AS_CLASS(klass_val));
             push(OBJ_VAL(instance));
@@ -1733,8 +1905,7 @@ static InterpretResult run(void) {
             ObjClass* superclass = AS_CLASS(peek(1));
             Value method;
             if (!table_get(&superclass->methods, name, &method)) {
-                runtime_error("Undefined method '%s' in superclass.", name->chars);
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Undefined method '%s' in superclass.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             ObjBoundMethod* super_bound = new_bound_method(receiver, method);
             pop();
@@ -1750,11 +1921,10 @@ static InterpretResult run(void) {
             ObjClass* superclass = AS_CLASS(peek(arg_count + 1));
             Value method_val;
             if (!table_get(&superclass->methods, method, &method_val)) {
-                runtime_error("Undefined method '%s' in superclass.", method->chars);
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "Undefined method '%s' in superclass.", method->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             if (!call(method_val, arg_count)) {
-                return INTERPRET_RUNTIME_ERROR;
+                if (raise_error(&frame, "%s", last_call_error[0] ? last_call_error : "Call failed.")) { break; } return INTERPRET_RUNTIME_ERROR;
             }
             frame = &vm.frames[vm.frame_count - 1];
             break;
@@ -1840,13 +2010,14 @@ InterpretResult interpret(const char* source) {
 
     ObjFunction* function = new_function();
     function->chunk = chunk;
+    init_chunk(&chunk); /* ownership transferred to function (GC/free_vm frees it) */
 
     push(OBJ_VAL(function));
     call(OBJ_VAL(function), 0);
 
     InterpretResult result = run();
 
-    free_chunk(&chunk);
+    free_chunk(&chunk); /* no-op after transfer */
     return result;
 }
 
@@ -1866,6 +2037,7 @@ InterpretResult interpret_isolated(const char* source) {
 
     ObjFunction* function = new_function();
     function->chunk = chunk;
+    init_chunk(&chunk); /* ownership transferred to function (GC/free_vm frees it) */
 
     CallFrame saved_frames[FRAMES_MAX];
     memcpy(saved_frames, vm.frames, sizeof(vm.frames));
@@ -1903,6 +2075,7 @@ bool vm_invoke_callback(Value func, int arg_count) {
 
     push(func);
     if (!call(func, arg_count)) {
+        if (last_call_error[0] != '\0') fprintf(stderr, "%s\n", last_call_error);
         vm.stack_top = saved_top;
         vm.frame_count = saved_frame_count;
         vm.callback_boundary = -1;
@@ -1924,6 +2097,7 @@ bool vm_invoke_http(Value func, int arg_count, Value* out_result) {
 
     push(func);
     if (!call(func, arg_count)) {
+        if (last_call_error[0] != '\0') fprintf(stderr, "%s\n", last_call_error);
         vm.stack_top = saved_top;
         vm.frame_count = saved_frame_count;
         vm.callback_boundary = -1;

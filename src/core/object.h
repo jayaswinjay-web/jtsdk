@@ -26,8 +26,11 @@ typedef enum {
 
 struct Obj {
     ObjType type;
+    bool marked;
     struct Obj* next;
 };
+
+extern Obj* objects;
 
 struct ObjString {
     Obj obj;

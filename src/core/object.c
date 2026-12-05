@@ -12,6 +12,7 @@ Obj* objects = NULL;
 static Obj* allocate_object(size_t size, ObjType type) {
     Obj* object = (Obj*)reallocate(NULL, 0, size);
     object->type = type;
+    object->marked = false;
     object->next = objects;
     objects = object;
     return object;

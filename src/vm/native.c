@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
@@ -82,6 +83,17 @@ static int port_in_use(int port) {
 static int jts_argc = 0;
 static const char** jts_argv = NULL;
 
+static char native_error_buf[512] = "";
+
+const char* native_last_error(void) { return native_error_buf; }
+void native_clear_last_error(void) { native_error_buf[0] = '\0'; }
+void native_set_last_error(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    vsnprintf(native_error_buf, sizeof(native_error_buf), format, args);
+    va_end(args);
+}
+
 void set_program_args(int argc, const char** argv) {
     jts_argc = argc;
     jts_argv = argv;
@@ -97,7 +109,8 @@ static bool native_dict_pop(int arg_count, Value* args, Value* result);
 
 static ObjString* value_to_display_string(Value value) {
     if (IS_STRING(value)) return AS_STRING(value);
-    if (IS_NUMBER(value)) return AS_STRING(number_to_string(AS_NUMBER(value)));
+    if (IS_INT(value)) { char nb[32]; snprintf(nb, sizeof(nb), "%lld", (long long)AS_INT(value)); return copy_string(nb, (int)strlen(nb)); }
+    if (IS_NUMERIC(value)) return AS_STRING(number_to_string(AS_NUMERIC(value)));
     if (IS_BOOL(value)) {
         return copy_string(AS_BOOL(value) ? "true" : "false",
                            AS_BOOL(value) ? 4 : 5);
@@ -214,7 +227,8 @@ static bool native_len(int arg_count, Value* args, Value* result) {
         return false;
     }
     if (IS_STRING(args[0])) {
-        *result = NUMBER_VAL((double)AS_STRING(args[0])->length);
+        ObjString* s = AS_STRING(args[0]);
+        *result = NUMBER_VAL((double)jts_utf8_count(s->chars, s->length));
         return true;
     }
     if (IS_LIST(args[0])) {
@@ -251,6 +265,7 @@ static bool native_type(int arg_count, Value* args, Value* result) {
         case VAL_VOID:     type_name = "void"; break;
         case VAL_BOOL:    type_name = "boolean"; break;
         case VAL_NUMBER:  type_name = "number"; break;
+        case VAL_INT:     type_name = "integer"; break;
         case VAL_OBJ:
             if (IS_STRING(args[0])) {
                 type_name = "string";
@@ -300,7 +315,7 @@ static bool native_number(int arg_count, Value* args, Value* result) {
         fprintf(stderr, "JTS GO: number() expects 1 argument\n");
         return false;
     }
-    if (IS_NUMBER(args[0])) {
+    if (IS_NUMERIC(args[0])) {
         *result = args[0];
         return true;
     }
@@ -327,8 +342,8 @@ static bool native_string(int arg_count, Value* args, Value* result) {
         *result = args[0];
         return true;
     }
-    if (IS_NUMBER(args[0])) {
-        Value str = number_to_string(AS_NUMBER(args[0]));
+    if (IS_NUMERIC(args[0])) {
+        Value str = number_to_string(AS_NUMERIC(args[0]));
         *result = str;
         return true;
     }
@@ -352,7 +367,7 @@ static bool native_string(int arg_count, Value* args, Value* result) {
         for (int i = 0; i < t->size && pos < 250; i++) {
             if (i > 0) { buf[pos++] = ','; buf[pos++] = ' '; }
             Value v = NUMBER_VAL(t->data[i]);
-            ObjString* s = AS_STRING(number_to_string(AS_NUMBER(v)));
+            ObjString* s = AS_STRING(number_to_string(AS_NUMERIC(v)));
             int copy_len = s->length;
             if (pos + copy_len > 250) copy_len = 250 - pos;
             memcpy(buf + pos, s->chars, copy_len);
@@ -374,7 +389,7 @@ static bool native_string(int arg_count, Value* args, Value* result) {
             for (int j = 0; j < m->cols && pos < 500; j++) {
                 if (j > 0) { buf[pos++] = ','; buf[pos++] = ' '; }
                 Value v = NUMBER_VAL(m->data[i][j]);
-                ObjString* s = AS_STRING(number_to_string(AS_NUMBER(v)));
+                ObjString* s = AS_STRING(number_to_string(AS_NUMERIC(v)));
                 int copy_len = s->length;
                 if (pos + copy_len > 500) copy_len = 500 - pos;
                 memcpy(buf + pos, s->chars, copy_len);
@@ -402,9 +417,9 @@ static bool native_string(int arg_count, Value* args, Value* result) {
                 memcpy(buf + pos, s->chars, copy_len);
                 pos += copy_len;
                 buf[pos++] = '"';
-            } else if (IS_NUMBER(list->values[i])) {
-                Value v = NUMBER_VAL(AS_NUMBER(list->values[i]));
-                ObjString* s = AS_STRING(number_to_string(AS_NUMBER(v)));
+            } else if (IS_NUMERIC(list->values[i])) {
+                Value v = NUMBER_VAL(AS_NUMERIC(list->values[i]));
+                ObjString* s = AS_STRING(number_to_string(AS_NUMERIC(v)));
                 int copy_len = s->length;
                 if (pos + copy_len > 1020) copy_len = 1020 - pos;
                 memcpy(buf + pos, s->chars, copy_len);
@@ -439,12 +454,12 @@ static bool native_math(int arg_count, Value* args, Value* result) {
         fprintf(stderr, "JTS GO: math() first argument must be a string\n");
         return false;
     }
-    if (!IS_NUMBER(args[1])) {
+    if (!IS_NUMERIC(args[1])) {
         fprintf(stderr, "JTS GO: math() second argument must be a number\n");
         return false;
     }
     const char* func = AS_CSTRING(args[0]);
-    double x = AS_NUMBER(args[1]);
+    double x = AS_NUMERIC(args[1]);
     if (strcmp(func, "sin") == 0) *result = NUMBER_VAL(sin(x));
     else if (strcmp(func, "cos") == 0) *result = NUMBER_VAL(cos(x));
     else if (strcmp(func, "tan") == 0) *result = NUMBER_VAL(tan(x));
@@ -452,7 +467,7 @@ static bool native_math(int arg_count, Value* args, Value* result) {
     else if (strcmp(func, "abs") == 0) *result = NUMBER_VAL(fabs(x));
     else if (strcmp(func, "log") == 0) *result = NUMBER_VAL(log(x));
     else if (strcmp(func, "exp") == 0) *result = NUMBER_VAL(exp(x));
-    else if (strcmp(func, "pow") == 0) *result = NUMBER_VAL(pow(x, AS_NUMBER(args[1])));
+    else if (strcmp(func, "pow") == 0) *result = NUMBER_VAL(pow(x, AS_NUMERIC(args[1])));
     else if (strcmp(func, "floor") == 0) *result = NUMBER_VAL(floor(x));
     else if (strcmp(func, "ceil") == 0) *result = NUMBER_VAL(ceil(x));
     else if (strcmp(func, "round") == 0) *result = NUMBER_VAL(round(x));
@@ -477,16 +492,16 @@ static bool native_tensor(int arg_count, Value* args, Value* result) {
     int total = list->count;
     double* data = (double*)reallocate(NULL, 0, sizeof(double) * total);
     for (int i = 0; i < list->count; i++) {
-        if (IS_NUMBER(list->values[i])) {
-            data[i] = AS_NUMBER(list->values[i]);
+        if (IS_NUMERIC(list->values[i])) {
+            data[i] = AS_NUMERIC(list->values[i]);
         } else if (IS_LIST(list->values[i])) {
             ObjList* inner = AS_LIST(list->values[i]);
             shape[1] = inner->count;
             total = shape[0] * shape[1];
             data = (double*)reallocate(data, sizeof(double) * (i), sizeof(double) * total);
             for (int j = 0; j < inner->count; j++) {
-                if (IS_NUMBER(inner->values[j])) {
-                    data[i * shape[1] + j] = AS_NUMBER(inner->values[j]);
+                if (IS_NUMERIC(inner->values[j])) {
+                    data[i * shape[1] + j] = AS_NUMERIC(inner->values[j]);
                 } else {
                     data[i * shape[1] + j] = 0.0;
                 }
@@ -521,8 +536,8 @@ static bool native_matrix(int arg_count, Value* args, Value* result) {
         if (IS_LIST(rows_list->values[i])) {
             ObjList* row = AS_LIST(rows_list->values[i]);
             for (int j = 0; j < cols; j++) {
-                if (j < row->count && IS_NUMBER(row->values[j])) {
-                    data[i][j] = AS_NUMBER(row->values[j]);
+                if (j < row->count && IS_NUMERIC(row->values[j])) {
+                    data[i][j] = AS_NUMERIC(row->values[j]);
                 } else {
                     data[i][j] = 0.0;
                 }
@@ -569,11 +584,11 @@ static bool native_sigmoid(int arg_count, Value* args, Value* result) {
         fprintf(stderr, "JTS GO: sigmoid() expects 1 argument\n");
         return false;
     }
-    if (!IS_NUMBER(args[0])) {
+    if (!IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: sigmoid() argument must be a number\n");
         return false;
     }
-    double x = AS_NUMBER(args[0]);
+    double x = AS_NUMERIC(args[0]);
     *result = NUMBER_VAL(1.0 / (1.0 + exp(-x)));
     return true;
 }
@@ -583,11 +598,11 @@ static bool native_relu(int arg_count, Value* args, Value* result) {
         fprintf(stderr, "JTS GO: relu() expects 1 argument\n");
         return false;
     }
-    if (!IS_NUMBER(args[0])) {
+    if (!IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: relu() argument must be a number\n");
         return false;
     }
-    double x = AS_NUMBER(args[0]);
+    double x = AS_NUMERIC(args[0]);
     *result = NUMBER_VAL(x > 0 ? x : 0);
     return true;
 }
@@ -609,8 +624,8 @@ static bool native_mse(int arg_count, Value* args, Value* result) {
     }
     double sum = 0.0;
     for (int i = 0; i < predicted->count; i++) {
-        if (IS_NUMBER(predicted->values[i]) && IS_NUMBER(actual->values[i])) {
-            double diff = AS_NUMBER(predicted->values[i]) - AS_NUMBER(actual->values[i]);
+        if (IS_NUMERIC(predicted->values[i]) && IS_NUMERIC(actual->values[i])) {
+            double diff = AS_NUMERIC(predicted->values[i]) - AS_NUMERIC(actual->values[i]);
             sum += diff * diff;
         }
     }
@@ -623,11 +638,11 @@ static bool native_http_server(int arg_count, Value* args, Value* result) {
         fprintf(stderr, "JTS GO: http_server() expects at least 1 argument (port)\n");
         return false;
     }
-    if (!IS_NUMBER(args[0])) {
+    if (!IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: http_server() first argument must be a port number\n");
         return false;
     }
-    int port = (int)AS_NUMBER(args[0]);
+    int port = (int)AS_NUMERIC(args[0]);
     ObjHttpServer* server = new_http_server(port);
     if (arg_count > 1) {
         server->handler = args[1];
@@ -1046,57 +1061,80 @@ static bool native_http_request(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_sqrt(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) {
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: sqrt() expects 1 number argument\n");
         return false;
     }
-    *result = NUMBER_VAL(sqrt(AS_NUMBER(args[0])));
+    *result = NUMBER_VAL(sqrt(AS_NUMERIC(args[0])));
     return true;
 }
 
 static bool native_sin(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) {
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: sin() expects 1 number argument\n");
         return false;
     }
-    *result = NUMBER_VAL(sin(AS_NUMBER(args[0])));
+    *result = NUMBER_VAL(sin(AS_NUMERIC(args[0])));
     return true;
 }
 
 static bool native_cos(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) {
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: cos() expects 1 number argument\n");
         return false;
     }
-    *result = NUMBER_VAL(cos(AS_NUMBER(args[0])));
+    *result = NUMBER_VAL(cos(AS_NUMERIC(args[0])));
     return true;
 }
 
 static bool native_tan(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) {
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: tan() expects 1 number argument\n");
         return false;
     }
-    *result = NUMBER_VAL(tan(AS_NUMBER(args[0])));
+    *result = NUMBER_VAL(tan(AS_NUMERIC(args[0])));
     return true;
 }
 
 static bool native_log(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) {
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: log() expects 1 number argument\n");
         return false;
     }
-    *result = NUMBER_VAL(log(AS_NUMBER(args[0])));
+    *result = NUMBER_VAL(log(AS_NUMERIC(args[0])));
     return true;
 }
 
 static bool native_exp(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) {
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: exp() expects 1 number argument\n");
         return false;
     }
-    *result = NUMBER_VAL(exp(AS_NUMBER(args[0])));
+    *result = NUMBER_VAL(exp(AS_NUMERIC(args[0])));
     return true;
+}
+
+static int cp_to_upper(int cp) {
+    if (cp >= 'a' && cp <= 'z') return cp - 32;
+    if (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) return cp - 32;
+    if (cp == 0xFF) return 0x178;
+    if (cp >= 0x3B1 && cp <= 0x3C1) return cp - 32;
+    if (cp == 0x3C2) return 0x3A3;
+    if (cp >= 0x3C3 && cp <= 0x3CB) return cp - 32;
+    if (cp >= 0x430 && cp <= 0x44F) return cp - 32;
+    if (cp >= 0x450 && cp <= 0x45F) return cp - 0x50;
+    return cp;
+}
+
+static int cp_to_lower(int cp) {
+    if (cp >= 'A' && cp <= 'Z') return cp + 32;
+    if (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) return cp + 32;
+    if (cp == 0x178) return 0xFF;
+    if (cp >= 0x391 && cp <= 0x3A1) return cp + 32;
+    if (cp >= 0x3A3 && cp <= 0x3AB) return cp + 32;
+    if (cp >= 0x410 && cp <= 0x42F) return cp + 32;
+    if (cp >= 0x400 && cp <= 0x40F) return cp + 0x50;
+    return cp;
 }
 
 static bool native_upper(int arg_count, Value* args, Value* result) {
@@ -1105,13 +1143,17 @@ static bool native_upper(int arg_count, Value* args, Value* result) {
         return false;
     }
     ObjString* str = AS_STRING(args[0]);
-    char* buf = ALLOCATE(char, str->length + 1);
-    for (int i = 0; i < str->length; i++) {
-        buf[i] = (str->chars[i] >= 'a' && str->chars[i] <= 'z') ?
-                  str->chars[i] - 32 : str->chars[i];
+    int cap = str->length * 4 + 4;
+    char* buf = ALLOCATE(char, cap);
+    int pos = 0;
+    for (int i = 0; i < str->length; ) {
+        int clen; int cp = jts_utf8_decode(str->chars, str->length, i, &clen);
+        if (cp < 0) cp = (unsigned char)str->chars[i];
+        pos += jts_utf8_encode(buf + pos, cp_to_upper(cp));
+        i += clen > 0 ? clen : 1;
     }
-    buf[str->length] = '\0';
-    *result = OBJ_VAL(take_string(buf, str->length));
+    buf[pos] = '\0';
+    *result = OBJ_VAL(take_string(buf, pos));
     return true;
 }
 
@@ -1121,13 +1163,17 @@ static bool native_lower(int arg_count, Value* args, Value* result) {
         return false;
     }
     ObjString* str = AS_STRING(args[0]);
-    char* buf = ALLOCATE(char, str->length + 1);
-    for (int i = 0; i < str->length; i++) {
-        buf[i] = (str->chars[i] >= 'A' && str->chars[i] <= 'Z') ?
-                  str->chars[i] + 32 : str->chars[i];
+    int cap = str->length * 4 + 4;
+    char* buf = ALLOCATE(char, cap);
+    int pos = 0;
+    for (int i = 0; i < str->length; ) {
+        int clen; int cp = jts_utf8_decode(str->chars, str->length, i, &clen);
+        if (cp < 0) cp = (unsigned char)str->chars[i];
+        pos += jts_utf8_encode(buf + pos, cp_to_lower(cp));
+        i += clen > 0 ? clen : 1;
     }
-    buf[str->length] = '\0';
-    *result = OBJ_VAL(take_string(buf, str->length));
+    buf[pos] = '\0';
+    *result = OBJ_VAL(take_string(buf, pos));
     return true;
 }
 
@@ -1158,8 +1204,11 @@ static bool native_split(int arg_count, Value* args, Value* result) {
     ObjList* list = new_list();
 
     if (delim->length == 0) {
-        for (int i = 0; i < str->length; i++) {
-            list_append(list, OBJ_VAL(copy_string(&str->chars[i], 1)));
+        for (int i = 0; i < str->length; ) {
+            int clen; jts_utf8_decode(str->chars, str->length, i, &clen);
+            if (clen <= 0) clen = 1;
+            list_append(list, OBJ_VAL(copy_string(&str->chars[i], clen)));
+            i += clen;
         }
     } else {
         int start = 0;
@@ -1222,19 +1271,23 @@ static bool native_replace(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_substring(int arg_count, Value* args, Value* result) {
-    if (arg_count < 2 || arg_count > 3 || !IS_STRING(args[0]) || !IS_NUMBER(args[1])) {
+    if (arg_count < 2 || arg_count > 3 || !IS_STRING(args[0]) || !IS_NUMERIC(args[1])) {
         fprintf(stderr, "JTS GO: substring() expects (string, start[, end])\n");
         return false;
     }
     ObjString* str = AS_STRING(args[0]);
-    int start = (int)AS_NUMBER(args[1]);
-    int end = arg_count == 3 ? (int)AS_NUMBER(args[2]) : str->length;
+    int cp_count = jts_utf8_count(str->chars, str->length);
+    int start = (int)AS_NUMERIC(args[1]);
+    int end = arg_count == 3 ? (int)AS_NUMERIC(args[2]) : cp_count;
     if (start < 0) start = 0;
-    if (end > str->length) end = str->length;
+    if (end > cp_count) end = cp_count;
     if (start >= end) {
         *result = OBJ_VAL(copy_string("", 0));
     } else {
-        *result = OBJ_VAL(copy_string(&str->chars[start], end - start));
+        int bs = jts_utf8_offset(str->chars, str->length, start);
+        int be = jts_utf8_offset(str->chars, str->length, end);
+        if (bs < 0) bs = 0; if (be < 0) be = str->length;
+        *result = OBJ_VAL(copy_string(&str->chars[bs], be - bs));
     }
     return true;
 }
@@ -1276,7 +1329,8 @@ static bool native_length(int arg_count, Value* args, Value* result) {
         return false;
     }
     if (IS_STRING(args[0])) {
-        *result = NUMBER_VAL((double)AS_STRING(args[0])->length);
+        ObjString* s = AS_STRING(args[0]);
+        *result = NUMBER_VAL((double)jts_utf8_count(s->chars, s->length));
         return true;
     }
     if (IS_LIST(args[0])) {
@@ -1325,8 +1379,8 @@ static bool native_pop(int arg_count, Value* args, Value* result) {
         return false;
     }
     int index = list->count - 1;
-    if (arg_count == 2 && IS_NUMBER(args[1])) {
-        index = (int)AS_NUMBER(args[1]);
+    if (arg_count == 2 && IS_NUMERIC(args[1])) {
+        index = (int)AS_NUMERIC(args[1]);
         if (index < 0) index = list->count + index;
         if (index < 0 || index >= list->count) {
             fprintf(stderr, "JTS GO: pop() index out of bounds\n");
@@ -1350,8 +1404,8 @@ static bool native_sort(int arg_count, Value* args, Value* result) {
     // Simple bubble sort
     for (int i = 0; i < list->count - 1; i++) {
         for (int j = 0; j < list->count - i - 1; j++) {
-            if (IS_NUMBER(list->values[j]) && IS_NUMBER(list->values[j + 1])) {
-                if (AS_NUMBER(list->values[j]) > AS_NUMBER(list->values[j + 1])) {
+            if (IS_NUMERIC(list->values[j]) && IS_NUMERIC(list->values[j + 1])) {
+                if (AS_NUMERIC(list->values[j]) > AS_NUMERIC(list->values[j + 1])) {
                     Value temp = list->values[j];
                     list->values[j] = list->values[j + 1];
                     list->values[j + 1] = temp;
@@ -1386,6 +1440,7 @@ static bool native_read_file(int arg_count, Value* args, Value* result) {
     const char* path = AS_CSTRING(args[0]);
     FILE* f = fopen(path, "rb");
     if (f == NULL) {
+        native_set_last_error("Cannot open file '%s'", path);
         fprintf(stderr, "JTS GO: Cannot open file '%s'\n", path);
         return false;
     }
@@ -1409,6 +1464,7 @@ static bool native_write_file(int arg_count, Value* args, Value* result) {
     ObjString* content = AS_STRING(args[1]);
     FILE* f = fopen(path, "wb");
     if (f == NULL) {
+        native_set_last_error("Cannot write to file '%s'", path);
         fprintf(stderr, "JTS GO: Cannot write to file '%s'\n", path);
         return false;
     }
@@ -1426,6 +1482,7 @@ static bool native_import_file(int arg_count, Value* args, Value* result) {
     const char* path = AS_CSTRING(args[0]);
     FILE* f = fopen(path, "rb");
     if (f == NULL) {
+        native_set_last_error("Cannot open file '%s'", path);
         fprintf(stderr, "JTS GO: Cannot open file '%s'\n", path);
         return false;
     }
@@ -1715,17 +1772,17 @@ static bool native_bring_scroll(int arg_count, Value* args, Value* result) {
 static bool native_range(int arg_count, Value* args, Value* result) {
     int start = 0, end = 0, step = 1;
     if (arg_count == 1) {
-        if (!IS_NUMBER(args[0])) { fprintf(stderr, "JTS GO: range() expects number arguments\n"); return false; }
-        end = (int)AS_NUMBER(args[0]);
+        if (!IS_NUMERIC(args[0])) { fprintf(stderr, "JTS GO: range() expects number arguments\n"); return false; }
+        end = (int)AS_NUMERIC(args[0]);
     } else if (arg_count == 2) {
-        if (!IS_NUMBER(args[0]) || !IS_NUMBER(args[1])) { fprintf(stderr, "JTS GO: range() expects number arguments\n"); return false; }
-        start = (int)AS_NUMBER(args[0]);
-        end = (int)AS_NUMBER(args[1]);
+        if (!IS_NUMERIC(args[0]) || !IS_NUMERIC(args[1])) { fprintf(stderr, "JTS GO: range() expects number arguments\n"); return false; }
+        start = (int)AS_NUMERIC(args[0]);
+        end = (int)AS_NUMERIC(args[1]);
     } else if (arg_count == 3) {
-        if (!IS_NUMBER(args[0]) || !IS_NUMBER(args[1]) || !IS_NUMBER(args[2])) { fprintf(stderr, "JTS GO: range() expects number arguments\n"); return false; }
-        start = (int)AS_NUMBER(args[0]);
-        end = (int)AS_NUMBER(args[1]);
-        step = (int)AS_NUMBER(args[2]);
+        if (!IS_NUMERIC(args[0]) || !IS_NUMERIC(args[1]) || !IS_NUMERIC(args[2])) { fprintf(stderr, "JTS GO: range() expects number arguments\n"); return false; }
+        start = (int)AS_NUMERIC(args[0]);
+        end = (int)AS_NUMERIC(args[1]);
+        step = (int)AS_NUMERIC(args[2]);
         if (step == 0) { fprintf(stderr, "JTS GO: range() step cannot be zero\n"); return false; }
     } else {
         fprintf(stderr, "JTS GO: range() expects 1 to 3 arguments\n");
@@ -1742,11 +1799,11 @@ static bool native_range(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_abs(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) {
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: abs() expects 1 number argument\n");
         return false;
     }
-    *result = NUMBER_VAL(fabs(AS_NUMBER(args[0])));
+    *result = NUMBER_VAL(fabs(AS_NUMERIC(args[0])));
     return true;
 }
 
@@ -1762,8 +1819,8 @@ static bool native_min(int arg_count, Value* args, Value* result) {
     Value best = args[0];
     for (int i = 1; i < arg_count; i++) {
         bool less = false;
-        if (IS_NUMBER(best) && IS_NUMBER(args[i])) {
-            less = AS_NUMBER(args[i]) < AS_NUMBER(best);
+        if (IS_NUMERIC(best) && IS_NUMERIC(args[i])) {
+            less = AS_NUMERIC(args[i]) < AS_NUMERIC(best);
         } else if (IS_STRING(best) && IS_STRING(args[i])) {
             less = AS_STRING(args[i])->length < AS_STRING(best)->length ||
                    (AS_STRING(args[i])->length == AS_STRING(best)->length &&
@@ -1787,8 +1844,8 @@ static bool native_max(int arg_count, Value* args, Value* result) {
     Value best = args[0];
     for (int i = 1; i < arg_count; i++) {
         bool greater = false;
-        if (IS_NUMBER(best) && IS_NUMBER(args[i])) {
-            greater = AS_NUMBER(args[i]) > AS_NUMBER(best);
+        if (IS_NUMERIC(best) && IS_NUMERIC(args[i])) {
+            greater = AS_NUMERIC(args[i]) > AS_NUMERIC(best);
         } else if (IS_STRING(best) && IS_STRING(args[i])) {
             greater = AS_STRING(args[i])->length > AS_STRING(best)->length ||
                       (AS_STRING(args[i])->length == AS_STRING(best)->length &&
@@ -1808,30 +1865,30 @@ static bool native_sum(int arg_count, Value* args, Value* result) {
     ObjList* list = AS_LIST(args[0]);
     double total = 0.0;
     for (int i = 0; i < list->count; i++) {
-        if (IS_NUMBER(list->values[i])) total += AS_NUMBER(list->values[i]);
+        if (IS_NUMERIC(list->values[i])) total += AS_NUMERIC(list->values[i]);
     }
     *result = NUMBER_VAL(total);
     return true;
 }
 
 static bool native_pow(int arg_count, Value* args, Value* result) {
-    if (arg_count != 2 || !IS_NUMBER(args[0]) || !IS_NUMBER(args[1])) {
+    if (arg_count != 2 || !IS_NUMERIC(args[0]) || !IS_NUMERIC(args[1])) {
         fprintf(stderr, "JTS GO: pow() expects 2 number arguments\n");
         return false;
     }
-    *result = NUMBER_VAL(pow(AS_NUMBER(args[0]), AS_NUMBER(args[1])));
+    *result = NUMBER_VAL(pow(AS_NUMERIC(args[0]), AS_NUMERIC(args[1])));
     return true;
 }
 
 static bool native_round(int arg_count, Value* args, Value* result) {
-    if (arg_count < 1 || arg_count > 2 || !IS_NUMBER(args[0])) {
+    if (arg_count < 1 || arg_count > 2 || !IS_NUMERIC(args[0])) {
         fprintf(stderr, "JTS GO: round() expects (number[, ndigits])\n");
         return false;
     }
-    double x = AS_NUMBER(args[0]);
+    double x = AS_NUMERIC(args[0]);
     if (arg_count == 2) {
-        if (!IS_NUMBER(args[1])) { fprintf(stderr, "JTS GO: round() ndigits must be a number\n"); return false; }
-        int digits = (int)AS_NUMBER(args[1]);
+        if (!IS_NUMERIC(args[1])) { fprintf(stderr, "JTS GO: round() ndigits must be a number\n"); return false; }
+        int digits = (int)AS_NUMERIC(args[1]);
         double factor = pow(10.0, digits);
         *result = NUMBER_VAL(round(x * factor) / factor);
     } else {
@@ -1841,14 +1898,14 @@ static bool native_round(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_floor(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) { fprintf(stderr, "JTS GO: floor() expects 1 number argument\n"); return false; }
-    *result = NUMBER_VAL(floor(AS_NUMBER(args[0])));
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) { fprintf(stderr, "JTS GO: floor() expects 1 number argument\n"); return false; }
+    *result = NUMBER_VAL(floor(AS_NUMERIC(args[0])));
     return true;
 }
 
 static bool native_ceil(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) { fprintf(stderr, "JTS GO: ceil() expects 1 number argument\n"); return false; }
-    *result = NUMBER_VAL(ceil(AS_NUMBER(args[0])));
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) { fprintf(stderr, "JTS GO: ceil() expects 1 number argument\n"); return false; }
+    *result = NUMBER_VAL(ceil(AS_NUMERIC(args[0])));
     return true;
 }
 
@@ -1859,20 +1916,20 @@ static bool native_rand(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_randint(int arg_count, Value* args, Value* result) {
-    if (arg_count != 2 || !IS_NUMBER(args[0]) || !IS_NUMBER(args[1])) {
+    if (arg_count != 2 || !IS_NUMERIC(args[0]) || !IS_NUMERIC(args[1])) {
         fprintf(stderr, "JTS GO: randint() expects 2 number arguments\n");
         return false;
     }
-    int low = (int)AS_NUMBER(args[0]);
-    int high = (int)AS_NUMBER(args[1]);
+    int low = (int)AS_NUMERIC(args[0]);
+    int high = (int)AS_NUMERIC(args[1]);
     if (high < low) { fprintf(stderr, "JTS GO: randint() max must be >= min\n"); return false; }
     *result = NUMBER_VAL((double)(low + rand() % (high - low + 1)));
     return true;
 }
 
 static bool native_seed(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) { fprintf(stderr, "JTS GO: seed() expects 1 number argument\n"); return false; }
-    srand((unsigned)AS_NUMBER(args[0]));
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) { fprintf(stderr, "JTS GO: seed() expects 1 number argument\n"); return false; }
+    srand((unsigned)AS_NUMERIC(args[0]));
     *result = VOID_VAL;
     return true;
 }
@@ -1892,8 +1949,8 @@ static bool native_shuffle(int arg_count, Value* args, Value* result) {
 
 static bool native_int(int arg_count, Value* args, Value* result) {
     if (arg_count != 1) { fprintf(stderr, "JTS GO: int() expects 1 argument\n"); return false; }
-    if (IS_NUMBER(args[0])) {
-        *result = NUMBER_VAL((double)(long long)AS_NUMBER(args[0]));
+    if (IS_NUMERIC(args[0])) {
+        *result = NUMBER_VAL((double)(long long)AS_NUMERIC(args[0]));
         return true;
     }
     if (IS_STRING(args[0])) {
@@ -1913,7 +1970,7 @@ static bool native_int(int arg_count, Value* args, Value* result) {
 
 static bool native_float(int arg_count, Value* args, Value* result) {
     if (arg_count != 1) { fprintf(stderr, "JTS GO: float() expects 1 argument\n"); return false; }
-    if (IS_NUMBER(args[0])) { *result = args[0]; return true; }
+    if (IS_NUMERIC(args[0])) { *result = args[0]; return true; }
     if (IS_STRING(args[0])) {
         char* end;
         double v = strtod(AS_CSTRING(args[0]), &end);
@@ -1933,7 +1990,7 @@ static bool native_bool(int arg_count, Value* args, Value* result) {
     if (arg_count != 1) { fprintf(stderr, "JTS GO: bool() expects 1 argument\n"); return false; }
     if (IS_VOID(args[0])) { *result = BOOL_VAL(false); return true; }
     if (IS_BOOL(args[0])) { *result = args[0]; return true; }
-    if (IS_NUMBER(args[0])) { *result = BOOL_VAL(AS_NUMBER(args[0]) != 0.0); return true; }
+    if (IS_NUMERIC(args[0])) { *result = BOOL_VAL(AS_NUMERIC(args[0]) != 0.0); return true; }
     if (IS_STRING(args[0])) { *result = BOOL_VAL(AS_STRING(args[0])->length > 0); return true; }
     *result = BOOL_VAL(true);
     return true;
@@ -1949,7 +2006,7 @@ static bool native_find(int arg_count, Value* args, Value* result) {
     if (sub->length == 0) { *result = NUMBER_VAL(0); return true; }
     for (int i = 0; i <= str->length - sub->length; i++) {
         if (memcmp(&str->chars[i], sub->chars, sub->length) == 0) {
-            *result = NUMBER_VAL((double)i);
+            *result = NUMBER_VAL((double)jts_utf8_count(str->chars, i));
             return true;
         }
     }
@@ -1967,7 +2024,7 @@ static bool native_count(int arg_count, Value* args, Value* result) {
         ObjString* sub = AS_STRING(args[1]);
         int count = 0;
         if (sub->length == 0) {
-            *result = NUMBER_VAL((double)(str->length + 1));
+            *result = NUMBER_VAL((double)(jts_utf8_count(str->chars, str->length) + 1));
             return true;
         }
         for (int i = 0; i <= str->length - sub->length; i++) {
@@ -2121,12 +2178,12 @@ static bool native_is_lower(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_zfill(int arg_count, Value* args, Value* result) {
-    if (arg_count != 2 || !IS_STRING(args[0]) || !IS_NUMBER(args[1])) {
+    if (arg_count != 2 || !IS_STRING(args[0]) || !IS_NUMERIC(args[1])) {
         fprintf(stderr, "JTS GO: zfill() expects (string, width)\n");
         return false;
     }
     ObjString* str = AS_STRING(args[0]);
-    int width = (int)AS_NUMBER(args[1]);
+    int width = (int)AS_NUMERIC(args[1]);
     if (width <= str->length) { *result = args[0]; return true; }
     char* buf = ALLOCATE(char, width + 1);
     memset(buf, '0', width);
@@ -2137,12 +2194,12 @@ static bool native_zfill(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_ljust(int arg_count, Value* args, Value* result) {
-    if (arg_count < 2 || arg_count > 3 || !IS_STRING(args[0]) || !IS_NUMBER(args[1])) {
+    if (arg_count < 2 || arg_count > 3 || !IS_STRING(args[0]) || !IS_NUMERIC(args[1])) {
         fprintf(stderr, "JTS GO: ljust() expects (string, width[, fill])\n");
         return false;
     }
     ObjString* str = AS_STRING(args[0]);
-    int width = (int)AS_NUMBER(args[1]);
+    int width = (int)AS_NUMERIC(args[1]);
     char fill = ' ';
     if (arg_count == 3) {
         if (!IS_STRING(args[2]) || AS_STRING(args[2])->length == 0) { fprintf(stderr, "JTS GO: ljust() fill must be a non-empty string\n"); return false; }
@@ -2158,12 +2215,12 @@ static bool native_ljust(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_rjust(int arg_count, Value* args, Value* result) {
-    if (arg_count < 2 || arg_count > 3 || !IS_STRING(args[0]) || !IS_NUMBER(args[1])) {
+    if (arg_count < 2 || arg_count > 3 || !IS_STRING(args[0]) || !IS_NUMERIC(args[1])) {
         fprintf(stderr, "JTS GO: rjust() expects (string, width[, fill])\n");
         return false;
     }
     ObjString* str = AS_STRING(args[0]);
-    int width = (int)AS_NUMBER(args[1]);
+    int width = (int)AS_NUMERIC(args[1]);
     char fill = ' ';
     if (arg_count == 3) {
         if (!IS_STRING(args[2]) || AS_STRING(args[2])->length == 0) { fprintf(stderr, "JTS GO: rjust() fill must be a non-empty string\n"); return false; }
@@ -2179,12 +2236,12 @@ static bool native_rjust(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_center(int arg_count, Value* args, Value* result) {
-    if (arg_count < 2 || arg_count > 3 || !IS_STRING(args[0]) || !IS_NUMBER(args[1])) {
+    if (arg_count < 2 || arg_count > 3 || !IS_STRING(args[0]) || !IS_NUMERIC(args[1])) {
         fprintf(stderr, "JTS GO: center() expects (string, width[, fill])\n");
         return false;
     }
     ObjString* str = AS_STRING(args[0]);
-    int width = (int)AS_NUMBER(args[1]);
+    int width = (int)AS_NUMERIC(args[1]);
     char fill = ' ';
     if (arg_count == 3) {
         if (!IS_STRING(args[2]) || AS_STRING(args[2])->length == 0) { fprintf(stderr, "JTS GO: center() fill must be a non-empty string\n"); return false; }
@@ -2311,12 +2368,12 @@ static bool native_format(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_list_insert(int arg_count, Value* args, Value* result) {
-    if (arg_count != 3 || !IS_LIST(args[0]) || !IS_NUMBER(args[1])) {
+    if (arg_count != 3 || !IS_LIST(args[0]) || !IS_NUMERIC(args[1])) {
         fprintf(stderr, "JTS GO: insert() expects (list, index, value)\n");
         return false;
     }
     ObjList* list = AS_LIST(args[0]);
-    int index = (int)AS_NUMBER(args[1]);
+    int index = (int)AS_NUMERIC(args[1]);
     if (index < 0) index = list->count + index;
     if (index < 0) index = 0;
     if (index > list->count) index = list->count;
@@ -2750,8 +2807,8 @@ static bool native_json_parse(int arg_count, Value* args, Value* result) {
 
 static void json_stringify_value(Value v, char* buf, int* pos, int depth) {
     if (depth > 64) return;
-    if (IS_NUMBER(v)) {
-        ObjString* s = AS_STRING(number_to_string(AS_NUMBER(v)));
+    if (IS_NUMERIC(v)) {
+        ObjString* s = AS_STRING(number_to_string(AS_NUMERIC(v)));
         memcpy(buf + *pos, s->chars, s->length);
         *pos += s->length;
     } else if (IS_BOOL(v)) {
@@ -2823,8 +2880,8 @@ static bool native_now(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_sleep(int arg_count, Value* args, Value* result) {
-    if (arg_count != 1 || !IS_NUMBER(args[0])) { fprintf(stderr, "JTS GO: sleep() expects 1 number argument\n"); return false; }
-    double secs = AS_NUMBER(args[0]);
+    if (arg_count != 1 || !IS_NUMERIC(args[0])) { fprintf(stderr, "JTS GO: sleep() expects 1 number argument\n"); return false; }
+    double secs = AS_NUMERIC(args[0]);
 #ifdef _WIN32
     Sleep((DWORD)(secs * 1000));
 #else
@@ -2844,8 +2901,8 @@ static bool native_strftime(int arg_count, Value* args, Value* result) {
     }
     time_t t = time(NULL);
     if (arg_count == 2) {
-        if (!IS_NUMBER(args[1])) { fprintf(stderr, "JTS GO: strftime() timestamp must be a number\n"); return false; }
-        t = (time_t)AS_NUMBER(args[1]);
+        if (!IS_NUMERIC(args[1])) { fprintf(stderr, "JTS GO: strftime() timestamp must be a number\n"); return false; }
+        t = (time_t)AS_NUMERIC(args[1]);
     }
     struct tm tmv;
 #ifdef _WIN32
@@ -2885,11 +2942,11 @@ static bool native_args(int arg_count, Value* args, Value* result) {
 
 static bool native_exit(int arg_count, Value* args, Value* result) {
     int code = 0;
-    if (arg_count > 1 || (arg_count == 1 && !IS_NUMBER(args[0]))) {
+    if (arg_count > 1 || (arg_count == 1 && !IS_NUMERIC(args[0]))) {
         fprintf(stderr, "JTS GO: exit() expects 0 or 1 number argument\n");
         return false;
     }
-    if (arg_count == 1) code = (int)AS_NUMBER(args[0]);
+    if (arg_count == 1) code = (int)AS_NUMERIC(args[0]);
     exit(code);
     return true;
 }
@@ -3046,11 +3103,21 @@ void register_native_functions(void) {
     // They're called via string matching in OP_CALL
 }
 
+bool native_exists(const char* name) {
+    for (int i = 0; native_functions[i].name != NULL; i++) {
+        if (strcmp(name, native_functions[i].name) == 0) return true;
+    }
+    return false;
+}
+
 bool call_native(const char* name, int arg_count, Value* args, Value* result) {
+    native_error_buf[0] = '\0';
     for (int i = 0; native_functions[i].name != NULL; i++) {
         if (strcmp(name, native_functions[i].name) == 0) {
             if (native_functions[i].arity >= 0 &&
                 arg_count != native_functions[i].arity) {
+                native_set_last_error("JTS GO: %s() expects %d arguments but got %d.",
+                        name, native_functions[i].arity, arg_count);
                 fprintf(stderr, "JTS GO: %s() expects %d arguments but got %d.\n",
                         name, native_functions[i].arity, arg_count);
                 return false;

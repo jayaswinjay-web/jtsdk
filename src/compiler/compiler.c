@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1252,6 +1253,7 @@ static void binary(Compiler* compiler, bool can_assign) {
         case TOKEN_GREATER_EQUAL: emit_byte(compiler, OP_GREATER_EQUAL); break;
         case TOKEN_LESS_EQUAL:    emit_byte(compiler, OP_LESS_EQUAL); break;
         case TOKEN_OF:            emit_byte(compiler, OP_OF); break;
+        case TOKEN_IN:            emit_byte(compiler, OP_OF); break;
         default: return;
     }
 }
@@ -1336,8 +1338,32 @@ static void lambda_expression_impl(Compiler* compiler, bool can_assign) {
 }
 
 static void number_literal_impl(Compiler* compiler, bool can_assign) {
+    /* Integer literals beyond the exact double range (|n| > 2^53-1) become
+       exact int64 values; ordinary numbers stay doubles for compatibility. */
+    const char* start = compiler->previous.start;
+    int len = compiler->previous.length;
+    bool is_integer_form = len > 0;
+    for (int i = 0; i < len; i++) {
+        char c = start[i];
+        if (c == '.' || c == 'e' || c == 'E') { is_integer_form = false; break; }
+    }
+    if (is_integer_form) {
+        char buf[64];
+        if (len < (int)sizeof(buf)) {
+            memcpy(buf, start, len);
+            buf[len] = '\0';
+            char* endp = NULL;
+            errno = 0;
+            long long v = strtoll(buf, &endp, 10);
+            if (errno != ERANGE && endp != NULL && *endp == '\0' &&
+                (v > 9007199254740991LL || v < -9007199254740991LL)) {
+                emit_constant(compiler, INT_VAL((int64_t)v));
+                return;
+            }
+        }
+    }
     double value = strtod(compiler->previous.start, NULL);
-emit_constant(compiler, NUMBER_VAL(value));
+    emit_constant(compiler, NUMBER_VAL(value));
 }
 #if 0
 static void lambda_expression_impl(Compiler* compiler, bool can_assign) {
@@ -2026,7 +2052,7 @@ static void dot_expr(Compiler* compiler, bool can_assign) {
         "is_digit", "is_alpha", "is_alnum", "is_space", "is_upper", "is_lower",
         "zfill", "ljust", "rjust", "center", "join", "lstrip", "rstrip", "splitlines", "format",
         "sort", "remove", "pop", "append", "insert", "extend", "clear", "copy", "reverse", "index",
-        "keys", "values", "items", "get", "has", "update",
+        "keys", "values", "items", "get", "has", "update", "add",
         NULL
     };
     bool is_builtin_method = false;
@@ -2215,6 +2241,7 @@ ParseRule rules[] = {
     [TOKEN_GREATER]       = {NULL,     binary,      PREC_COMPARISON},
     [TOKEN_GREATER_EQUAL] = {NULL,     binary,      PREC_COMPARISON},
     [TOKEN_OF]            = {NULL,     binary,      PREC_COMPARISON},
+    [TOKEN_IN]            = {NULL,     binary,      PREC_COMPARISON},
     [TOKEN_DOT]           = {NULL,     dot_expr,    PREC_CALL},
     [TOKEN_IDENTIFIER]    = {variable, NULL,        PREC_NONE},
     [TOKEN_STRING]        = {string_literal, NULL,  PREC_NONE},
@@ -2321,6 +2348,7 @@ bool compile(const char* source, Chunk* chunk) {
     if (success) {
         ObjFunction* func = compiler.function;
         *chunk = func->chunk;
+        init_chunk(&func->chunk); /* chunk ownership transferred to *chunk */
     }
 
 #ifdef DEBUG_PRINT_CODE

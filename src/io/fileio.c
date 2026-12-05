@@ -6,7 +6,8 @@
 #include "core/memory.h"
 #include "core/object.h"
 
-static const uint32_t JBC_MAGIC = 0x4A545342;
+static const uint32_t JBC_MAGIC_V1 = 0x4A545342u;
+static const uint32_t JBC_MAGIC_V2 = 0x3253544Au; /* "JTS2" */
 
 char* read_file(const char* path) {
     FILE* file = fopen(path, "rb");
@@ -43,6 +44,62 @@ void free_file(char* buffer) {
     free(buffer);
 }
 
+static bool write_chunk_data(FILE* file, Chunk* chunk) {
+    fwrite(&chunk->constants.count, sizeof(int), 1, file);
+    for (int i = 0; i < chunk->constants.count; i++) {
+        Value value = chunk->constants.values[i];
+        if (IS_STRING(value)) {
+            uint8_t kind = 3;
+            ObjString* str = AS_STRING(value);
+            fwrite(&kind, sizeof(uint8_t), 1, file);
+            fwrite(&str->length, sizeof(int), 1, file);
+            fwrite(str->chars, sizeof(char), str->length, file);
+        } else if (IS_FUNCTION(value)) {
+            uint8_t kind = 4;
+            ObjFunction* fn = AS_FUNCTION(value);
+            fwrite(&kind, sizeof(uint8_t), 1, file);
+            fwrite(&fn->arity, sizeof(int), 1, file);
+            fwrite(&fn->max_arity, sizeof(int), 1, file);
+            fwrite(&fn->upvalue_count, sizeof(int), 1, file);
+            uint8_t gen = fn->is_generator ? 1 : 0;
+            fwrite(&gen, sizeof(uint8_t), 1, file);
+            if (fn->name != NULL) {
+                int name_len = fn->name->length;
+                fwrite(&name_len, sizeof(int), 1, file);
+                fwrite(fn->name->chars, sizeof(char), name_len, file);
+            } else {
+                int name_len = -1;
+                fwrite(&name_len, sizeof(int), 1, file);
+            }
+            if (!write_chunk_data(file, &fn->chunk)) return false;
+        } else if (value.type == VAL_BOOL) {
+            uint8_t kind = 1;
+            bool b = AS_BOOL(value);
+            fwrite(&kind, sizeof(uint8_t), 1, file);
+            fwrite(&b, sizeof(bool), 1, file);
+        } else if (value.type == VAL_INT) {
+            uint8_t kind = 5;
+            int64_t n = AS_INT(value);
+            fwrite(&kind, sizeof(uint8_t), 1, file);
+            fwrite(&n, sizeof(int64_t), 1, file);
+        } else if (value.type == VAL_NUMBER) {
+            uint8_t kind = 2;
+            double n = AS_NUMBER(value);
+            fwrite(&kind, sizeof(uint8_t), 1, file);
+            fwrite(&n, sizeof(double), 1, file);
+        } else {
+            uint8_t kind = 0;
+            fwrite(&kind, sizeof(uint8_t), 1, file);
+        }
+    }
+    fwrite(&chunk->count, sizeof(int), 1, file);
+    if (chunk->count > 0) {
+        fwrite(chunk->code, sizeof(uint8_t), chunk->count, file);
+        fwrite(chunk->lines, sizeof(int), chunk->count, file);
+    }
+    return true;
+}
+
 bool save_bytecode(Chunk* chunk, const char* path) {
     FILE* file = fopen(path, "wb");
     if (file == NULL) {
@@ -50,43 +107,74 @@ bool save_bytecode(Chunk* chunk, const char* path) {
         return false;
     }
 
-    fwrite(&JBC_MAGIC, sizeof(uint32_t), 1, file);
+    fwrite(&JBC_MAGIC_V2, sizeof(uint32_t), 1, file);
+    bool ok = write_chunk_data(file, chunk);
+    fclose(file);
+    return ok;
+}
 
-    fwrite(&chunk->constants.count, sizeof(int), 1, file);
-    for (int i = 0; i < chunk->constants.count; i++) {
-        Value value = chunk->constants.values[i];
-        fwrite(&value.type, sizeof(ValueType), 1, file);
-        switch (value.type) {
-            case VAL_VOID: break;
-            case VAL_BOOL: {
-                bool b = AS_BOOL(value);
-                fwrite(&b, sizeof(bool), 1, file);
-                break;
-            }
-            case VAL_NUMBER: {
-                double n = AS_NUMBER(value);
-                fwrite(&n, sizeof(double), 1, file);
-                break;
-            }
-            case VAL_OBJ: {
-                if (IS_STRING(value)) {
-                    ObjString* str = AS_STRING(value);
-                    fwrite(&str->length, sizeof(int), 1, file);
-                    fwrite(str->chars, sizeof(char), str->length, file);
+static bool read_chunk_data(FILE* file, Chunk* chunk) {
+    int const_count;
+    if (fread(&const_count, sizeof(int), 1, file) != 1) return false;
+    if (const_count < 0 || const_count > 1000000) return false;
+    for (int i = 0; i < const_count; i++) {
+        uint8_t kind;
+        if (fread(&kind, sizeof(uint8_t), 1, file) != 1) return false;
+        switch (kind) {
+            case 0: add_constant(chunk, VOID_VAL); break;
+            case 1: { bool b; if (fread(&b, sizeof(bool), 1, file) != 1) return false; add_constant(chunk, BOOL_VAL(b)); break; }
+            case 2: { double n; if (fread(&n, sizeof(double), 1, file) != 1) return false; add_constant(chunk, NUMBER_VAL(n)); break; }
+            case 5: { int64_t n; if (fread(&n, sizeof(int64_t), 1, file) != 1) return false; add_constant(chunk, INT_VAL(n)); break; }
+            case 3: {
+                int len; if (fread(&len, sizeof(int), 1, file) != 1) return false;
+                if (len < 0 || len > 100000000) return false;
+                char* chars = ALLOCATE(char, len + 1);
+                if (len > 0 && fread(chars, sizeof(char), len, file) != (size_t)len) return false;
+                chars[len] = '\0';
+                add_constant(chunk, OBJ_VAL(take_string(chars, len)));
+                break; }
+            case 4: {
+                ObjFunction* fn = new_function();
+                int name_len;
+                uint8_t gen;
+                if (fread(&fn->arity, sizeof(int), 1, file) != 1) return false;
+                if (fread(&fn->max_arity, sizeof(int), 1, file) != 1) return false;
+                if (fread(&fn->upvalue_count, sizeof(int), 1, file) != 1) return false;
+                if (fread(&gen, sizeof(uint8_t), 1, file) != 1) return false;
+                fn->is_generator = gen != 0;
+                if (fread(&name_len, sizeof(int), 1, file) != 1) return false;
+                if (name_len > 0) {
+                    char* nm = ALLOCATE(char, name_len + 1);
+                    if (fread(nm, sizeof(char), name_len, file) != (size_t)name_len) return false;
+                    nm[name_len] = '\0';
+                    fn->name = take_string(nm, name_len);
+                } else if (name_len == 0) {
+                    fn->name = copy_string("", 0);
                 } else {
-                    int len = 0;
-                    fwrite(&len, sizeof(int), 1, file);
+                    fn->name = NULL;
                 }
-                break;
-            }
+                if (!read_chunk_data(file, &fn->chunk)) return false;
+                add_constant(chunk, OBJ_VAL(fn));
+                break; }
+            default: return false;
         }
     }
-
-    fwrite(&chunk->count, sizeof(int), 1, file);
-    fwrite(chunk->code, sizeof(uint8_t), chunk->count, file);
-    fwrite(chunk->lines, sizeof(int), chunk->count, file);
-
-    fclose(file);
+    int code_count;
+    if (fread(&code_count, sizeof(int), 1, file) != 1) return false;
+    if (code_count < 0 || code_count > 100000000) return false;
+    while (chunk->capacity < code_count) {
+        int old_cap = chunk->capacity;
+        chunk->capacity = GROW_CAPACITY(old_cap);
+        chunk->code = GROW_ARRAY(uint8_t, chunk->code, old_cap, chunk->capacity);
+        chunk->lines = GROW_ARRAY(int, chunk->lines, old_cap, chunk->capacity);
+        chunk->breakpoints = GROW_ARRAY(bool, chunk->breakpoints, old_cap, chunk->capacity);
+        for (int j = old_cap; j < chunk->capacity; j++) chunk->breakpoints[j] = false;
+    }
+    chunk->count = code_count;
+    if (code_count > 0) {
+        if (fread(chunk->code, sizeof(uint8_t), code_count, file) != (size_t)code_count) return false;
+        if (fread(chunk->lines, sizeof(int), code_count, file) != (size_t)code_count) return false;
+    }
     return true;
 }
 
@@ -98,8 +186,13 @@ bool load_bytecode(Chunk* chunk, const char* path) {
     }
 
     uint32_t magic;
-    fread(&magic, sizeof(uint32_t), 1, file);
-    if (magic != JBC_MAGIC) {
+    if (fread(&magic, sizeof(uint32_t), 1, file) != 1) { fclose(file); return false; }
+    if (magic == JBC_MAGIC_V2) {
+        bool ok = read_chunk_data(file, chunk);
+        fclose(file);
+        return ok;
+    }
+    if (magic != JBC_MAGIC_V1) {
         fprintf(stderr, "JTS GO: '%s' is not a valid JTS GO bytecode file\n", path);
         fclose(file);
         return false;
@@ -124,6 +217,12 @@ bool load_bytecode(Chunk* chunk, const char* path) {
                 double n;
                 fread(&n, sizeof(double), 1, file);
                 add_constant(chunk, NUMBER_VAL(n));
+                break;
+            }
+            case VAL_INT: {
+                int64_t n;
+                fread(&n, sizeof(int64_t), 1, file);
+                add_constant(chunk, INT_VAL(n));
                 break;
             }
             case VAL_OBJ: {
@@ -152,6 +251,8 @@ bool load_bytecode(Chunk* chunk, const char* path) {
         chunk->capacity = GROW_CAPACITY(old_cap);
         chunk->code = GROW_ARRAY(uint8_t, chunk->code, old_cap, chunk->capacity);
         chunk->lines = GROW_ARRAY(int, chunk->lines, old_cap, chunk->capacity);
+        chunk->breakpoints = GROW_ARRAY(bool, chunk->breakpoints, old_cap, chunk->capacity);
+        for (int j = old_cap; j < chunk->capacity; j++) chunk->breakpoints[j] = false;
     }
 
     chunk->count = code_count;

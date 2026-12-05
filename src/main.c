@@ -198,6 +198,7 @@ static void run_file(const char* path, ToolType tool) {
             if (load_bytecode(&chunk, path)) {
                 ObjFunction* function = new_function();
                 function->chunk = chunk;
+                init_chunk(&chunk); /* ownership transferred to function */
                 push(OBJ_VAL(function));
                 vm_call(OBJ_VAL(function), 0);
                 InterpretResult result = vm_exec();
@@ -230,6 +231,29 @@ static void run_file(const char* path, ToolType tool) {
             }
         }
 
+    } else if (path_len > 4 && strcmp(path + path_len - 4, ".jbc") == 0) {
+        // TOOL_JTS with a .jbc file: load and run bytecode directly
+        Chunk chunk;
+        init_chunk(&chunk);
+        init_vm();
+        if (!load_bytecode(&chunk, path)) {
+            fprintf(stderr, "Failed to load bytecode file '%s'\n", path);
+            free_vm();
+            free_chunk(&chunk);
+            exit(65);
+        }
+        ObjFunction* function = new_function();
+        function->chunk = chunk;
+        init_chunk(&chunk); /* ownership transferred to function */
+        push(OBJ_VAL(function));
+        vm_call(OBJ_VAL(function), 0);
+        InterpretResult result = vm_exec();
+        free_vm();
+        free_chunk(&chunk);
+        if (result == INTERPRET_RUNTIME_ERROR) {
+            fprintf(stderr, "Runtime error.\n");
+            exit(70);
+        }
     } else {
         // TOOL_JTS: compile and run
         char* source = read_file(path);
@@ -415,7 +439,8 @@ static void debug_run_file(const char* path) {
         }
     }
 
-    free_chunk(&chunk);
+    /* chunk ownership was transferred to the script function above;
+       free_vm() releases it, so do not free_chunk(&chunk) here. */
     free_vm();
     free_file(source);
 }
@@ -494,6 +519,43 @@ static int jts_new(const char* name) {
     printf("Run it with: jts %s\n", path);
     return 0;
 }
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+
+EMSCRIPTEN_KEEPALIVE
+int jts_run_source(const char* source) {
+    if (source == NULL) return 1;
+    setup_vm_dirs("/");
+    init_vm();
+    InterpretResult result = interpret((char*)source);
+    free_vm();
+    if (result == INTERPRET_OK) return 0;
+    if (result == INTERPRET_COMPILE_ERROR) return 65;
+    return 70;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int jts_compile_source(const char* source, const char* out_path) {
+    if (source == NULL || out_path == NULL) return 1;
+    setup_vm_dirs("/");
+    init_vm();
+
+    Chunk chunk;
+    init_chunk(&chunk);
+
+    if (!compile((char*)source, &chunk)) {
+        free_chunk(&chunk);
+        free_vm();
+        return 65;
+    }
+
+    bool ok = save_bytecode(&chunk, out_path);
+    free_chunk(&chunk);
+    free_vm();
+    return ok ? 0 : 74;
+}
+#endif
 
 int main(int argc, const char* argv[]) {
     set_program_args(argc, argv);
