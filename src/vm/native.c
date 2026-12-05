@@ -5293,6 +5293,24 @@ static bool native_all_match(int arg_count, Value* args, Value* result) {
     return true;
 }
 
+static bool native_type_params(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1) { fprintf(stderr, "JTS GO: type_params() expects 1 argument\n"); return false; }
+    ObjFunction* fn = NULL;
+    if (IS_CLOSURE(args[0])) fn = AS_CLOSURE(args[0])->function;
+    else if (IS_FUNCTION(args[0])) fn = AS_FUNCTION(args[0]);
+    if (fn == NULL) {
+        native_set_last_error("type_params(): expected a function");
+        fprintf(stderr, "JTS GO: type_params(): expected a function\n");
+        return false;
+    }
+    ObjList* out = new_list();
+    for (int i = 0; i < fn->type_param_count; i++) {
+        list_append(out, OBJ_VAL(fn->type_params[i]));
+    }
+    *result = OBJ_VAL(out);
+    return true;
+}
+
 typedef struct {
     const char* name;
     int arity;
@@ -5477,6 +5495,7 @@ static NativeDef native_functions[] = {
     {"find_index", 2, native_find_index},
     {"any_match", 2, native_any_match},
     {"all_match", 2, native_all_match},
+    {"type_params", 1, native_type_params},
     {NULL,     0, NULL}
 };
 

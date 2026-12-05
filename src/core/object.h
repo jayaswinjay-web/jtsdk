@@ -50,6 +50,10 @@ typedef struct ObjFunction {
     ObjString* name;
     bool is_generator;
     ObjClass* owner_class;
+    ObjString* type_params[8];
+    int type_param_count;
+    ObjString* param_types[16];
+    ObjString* return_type;
 } ObjFunction;
 
 typedef struct ObjUpvalue {

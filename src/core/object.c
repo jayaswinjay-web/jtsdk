@@ -54,6 +54,10 @@ ObjFunction* new_function(void) {
     function->name = NULL;
     function->is_generator = false;
     function->owner_class = NULL;
+    function->type_param_count = 0;
+    function->return_type = NULL;
+    for (int i = 0; i < 8; i++) function->type_params[i] = NULL;
+    for (int i = 0; i < 16; i++) function->param_types[i] = NULL;
     init_chunk(&function->chunk);
     return function;
 }

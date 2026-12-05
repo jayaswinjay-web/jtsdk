@@ -627,6 +627,42 @@ static void call_expr(Compiler* compiler, bool can_assign) {
     emit_bytes(compiler, OP_CALL, (uint8_t)arg_count);
 }
 
+static bool parse_type_name(Compiler* compiler, Token* out) {
+    switch (compiler->current.type) {
+        case TOKEN_IDENTIFIER:
+        case TOKEN_STRING_KW:
+        case TOKEN_INT:
+        case TOKEN_FLOAT:
+        case TOKEN_BOOL_KW:
+        case TOKEN_LIST_KW:
+        case TOKEN_VOID:
+        case TOKEN_CLASS:
+        case TOKEN_TENSOR:
+        case TOKEN_MATRIX:
+        case TOKEN_FUNC:
+        case TOKEN_SET:
+            advance(compiler);
+            *out = compiler->previous;
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool jts_is_known_type_name(Compiler* compiler, Token* token) {
+    for (int i = 0; i < compiler->function->type_param_count; i++) {
+        ObjString* tp = compiler->function->type_params[i];
+        if (tp->length == token->length && memcmp(tp->chars, token->start, (size_t)token->length) == 0) return true;
+    }
+    static const char* known[] = {"int", "integer", "number", "string", "bool", "boolean",
+                                  "list", "dict", "set", "function", "class", "instance",
+                                  "any", "void", "tensor", "matrix", NULL};
+    for (int i = 0; known[i] != NULL; i++) {
+        if ((int)strlen(known[i]) == token->length && memcmp(token->start, known[i], (size_t)token->length) == 0) return true;
+    }
+    return false;
+}
+
 static void parse_parameters(Compiler* compiler) {
     int total = 0;
     int required = 0;
@@ -643,6 +679,20 @@ static void parse_parameters(Compiler* compiler) {
             mark_initialized(compiler);
             compiler->locals[compiler->local_count - 1].depth = 1;
             int slot = compiler->local_count - 1;
+            if (match(compiler, TOKEN_COLON)) {
+                Token type_token;
+                if (!parse_type_name(compiler, &type_token)) {
+                    error(compiler, "Expect type name after ':'");
+                    type_token = compiler->previous;
+                }
+                if (!jts_is_known_type_name(compiler, &type_token)) {
+                    error(compiler, "Unknown type name in annotation");
+                }
+                if (total < 16) {
+                    compiler->function->param_types[total] =
+                        copy_string(type_token.start, type_token.length);
+                }
+            }
             total++;
             if (match(compiler, TOKEN_EQUAL)) {
                 seen_default = true;
@@ -718,11 +768,39 @@ static void begin_function_compile(Compiler* outer, Compiler* fn, Token name,
 
     begin_scope(fn);
 
+    if (match(fn, TOKEN_LESS)) {
+        for (;;) {
+            consume(fn, TOKEN_IDENTIFIER, "Expect type parameter name");
+            Token tp = fn->previous;
+            if (fn->function->type_param_count >= 8) {
+                error(fn, "Too many type parameters (max 8)");
+            } else {
+                fn->function->type_params[fn->function->type_param_count++] =
+                    copy_string(tp.start, tp.length);
+            }
+            if (!match(fn, TOKEN_COMMA)) break;
+        }
+        consume(fn, TOKEN_GREATER, "Expect '>' after type parameters");
+    }
+
     consume(fn, TOKEN_LEFT_PAREN, "Expect '(' after function name");
 
     parse_parameters(fn);
     if (fn->debug_func) {
         fn->debug_func->arity = fn->function->arity;
+    }
+
+    if (match(fn, TOKEN_MINUS)) {
+        consume(fn, TOKEN_GREATER, "Expect '>' in return type");
+        Token rt;
+        if (!parse_type_name(fn, &rt)) {
+            error(fn, "Expect return type name");
+            rt = fn->previous;
+        }
+        if (!jts_is_known_type_name(fn, &rt)) {
+            error(fn, "Unknown type name in return annotation");
+        }
+        fn->function->return_type = copy_string(rt.start, rt.length);
     }
 
     if (fn->current.type == TOKEN_NEWLINE) {

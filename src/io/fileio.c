@@ -8,6 +8,7 @@
 
 static const uint32_t JBC_MAGIC_V1 = 0x4A545342u;
 static const uint32_t JBC_MAGIC_V2 = 0x3253544Au; /* "JTS2" */
+static const uint32_t JBC_MAGIC_V3 = 0x3353544Au; /* "JTS3": + generic type info on functions */
 
 char* read_file(const char* path) {
     FILE* file = fopen(path, "rb");
@@ -44,7 +45,7 @@ void free_file(char* buffer) {
     free(buffer);
 }
 
-static bool write_chunk_data(FILE* file, Chunk* chunk) {
+static bool write_chunk_data(FILE* file, Chunk* chunk, int version) {
     fwrite(&chunk->constants.count, sizeof(int), 1, file);
     for (int i = 0; i < chunk->constants.count; i++) {
         Value value = chunk->constants.values[i];
@@ -71,7 +72,38 @@ static bool write_chunk_data(FILE* file, Chunk* chunk) {
                 int name_len = -1;
                 fwrite(&name_len, sizeof(int), 1, file);
             }
-            if (!write_chunk_data(file, &fn->chunk)) return false;
+            if (version >= 3) {
+                fwrite(&fn->type_param_count, sizeof(int), 1, file);
+                for (int ti = 0; ti < fn->type_param_count; ti++) {
+                    int tl = fn->type_params[ti]->length;
+                    fwrite(&tl, sizeof(int), 1, file);
+                    fwrite(fn->type_params[ti]->chars, sizeof(char), tl, file);
+                }
+                int npt = fn->max_arity;
+                fwrite(&npt, sizeof(int), 1, file);
+                for (int ti = 0; ti < npt; ti++) {
+                    if (ti < 16 && fn->param_types[ti] != NULL) {
+                        int tl = fn->param_types[ti]->length;
+                        fwrite(&tl, sizeof(int), 1, file);
+                        fwrite(fn->param_types[ti]->chars, sizeof(char), tl, file);
+                    } else if (ti < 16) {
+                        int tl = -1;
+                        fwrite(&tl, sizeof(int), 1, file);
+                    } else {
+                        int tl = -1;
+                        fwrite(&tl, sizeof(int), 1, file);
+                    }
+                }
+                if (fn->return_type != NULL) {
+                    int rl = fn->return_type->length;
+                    fwrite(&rl, sizeof(int), 1, file);
+                    fwrite(fn->return_type->chars, sizeof(char), rl, file);
+                } else {
+                    int rl = -1;
+                    fwrite(&rl, sizeof(int), 1, file);
+                }
+            }
+            if (!write_chunk_data(file, &fn->chunk, version)) return false;
         } else if (value.type == VAL_BOOL) {
             uint8_t kind = 1;
             bool b = AS_BOOL(value);
@@ -107,13 +139,13 @@ bool save_bytecode(Chunk* chunk, const char* path) {
         return false;
     }
 
-    fwrite(&JBC_MAGIC_V2, sizeof(uint32_t), 1, file);
-    bool ok = write_chunk_data(file, chunk);
+    fwrite(&JBC_MAGIC_V3, sizeof(uint32_t), 1, file);
+    bool ok = write_chunk_data(file, chunk, 3);
     fclose(file);
     return ok;
 }
 
-static bool read_chunk_data(FILE* file, Chunk* chunk) {
+static bool read_chunk_data(FILE* file, Chunk* chunk, int version) {
     int const_count;
     if (fread(&const_count, sizeof(int), 1, file) != 1) return false;
     if (const_count < 0 || const_count > 1000000) return false;
@@ -153,7 +185,49 @@ static bool read_chunk_data(FILE* file, Chunk* chunk) {
                 } else {
                     fn->name = NULL;
                 }
-                if (!read_chunk_data(file, &fn->chunk)) return false;
+                if (version >= 3) {
+                    int tpc;
+                    if (fread(&tpc, sizeof(int), 1, file) != 1) return false;
+                    if (tpc < 0 || tpc > 8) return false;
+                    fn->type_param_count = tpc;
+                    for (int ti = 0; ti < tpc; ti++) {
+                        int tl;
+                        if (fread(&tl, sizeof(int), 1, file) != 1) return false;
+                        if (tl < 0 || tl > 10000) return false;
+                        char* tb = ALLOCATE(char, tl + 1);
+                        if (tl > 0 && fread(tb, sizeof(char), tl, file) != (size_t)tl) return false;
+                        tb[tl] = '\0';
+                        fn->type_params[ti] = take_string(tb, tl);
+                    }
+                    int npt;
+                    if (fread(&npt, sizeof(int), 1, file) != 1) return false;
+                    if (npt < 0 || npt > 10000) return false;
+                    for (int ti = 0; ti < npt; ti++) {
+                        int tl;
+                        if (fread(&tl, sizeof(int), 1, file) != 1) return false;
+                        if (tl < -1 || tl > 10000) return false;
+                        if (tl >= 0) {
+                            char* tb = ALLOCATE(char, tl + 1);
+                            if (tl > 0 && fread(tb, sizeof(char), tl, file) != (size_t)tl) return false;
+                            tb[tl] = '\0';
+                            if (ti < 16) fn->param_types[ti] = take_string(tb, tl);
+                            else {
+                                ObjString* tmp = take_string(tb, tl);
+                                (void)tmp;
+                            }
+                        }
+                    }
+                    int rl;
+                    if (fread(&rl, sizeof(int), 1, file) != 1) return false;
+                    if (rl < -1 || rl > 10000) return false;
+                    if (rl >= 0) {
+                        char* tb = ALLOCATE(char, rl + 1);
+                        if (rl > 0 && fread(tb, sizeof(char), rl, file) != (size_t)rl) return false;
+                        tb[rl] = '\0';
+                        fn->return_type = take_string(tb, rl);
+                    }
+                }
+                if (!read_chunk_data(file, &fn->chunk, version)) return false;
                 add_constant(chunk, OBJ_VAL(fn));
                 break; }
             default: return false;
@@ -181,8 +255,11 @@ static bool read_chunk_data(FILE* file, Chunk* chunk) {
 bool load_bytecode_stream(FILE* file, Chunk* chunk) {
     uint32_t magic;
     if (fread(&magic, sizeof(uint32_t), 1, file) != 1) return false;
+    if (magic == JBC_MAGIC_V3) {
+        return read_chunk_data(file, chunk, 3);
+    }
     if (magic == JBC_MAGIC_V2) {
-        return read_chunk_data(file, chunk);
+        return read_chunk_data(file, chunk, 2);
     }
     if (magic != JBC_MAGIC_V1) {
         fprintf(stderr, "JTS GO: not a valid JTS GO bytecode file\n");

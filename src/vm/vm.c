@@ -168,7 +168,7 @@ void init_vm(void) {
         "typed_set", "typed_set_add", "typed_set_contains",
         "regex_search", "regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_split",
         "map_list", "filter_list", "reduce_list", "sort_by", "min_by", "max_by",
-        "find_index", "any_match", "all_match",
+        "find_index", "any_match", "all_match", "type_params",
         "next",
         "win", "btn", "lbl", "txt", "on", "show", "set_text", "get_text",
         "http_body",
@@ -375,6 +375,44 @@ bool jts_call_destroy_if_needed(Obj* obj) {
 static bool call(Value callee, int arg_count);
 static char last_call_error[1024];
 
+/* ---- Generic function type categories ----
+   Runtime type categories used for annotation checking. Integral
+   numbers categorize as "int" (so 2.0 matches int annotations). */
+static const char* jts_type_category(Value v) {
+    if (IS_INT(v)) return "int";
+    if (IS_NUMBER(v)) {
+        double d = AS_NUMBER(v);
+        return (d == floor(d) && d >= -9223372036854775808.0 && d < 9223372036854775808.0) ? "int" : "number";
+    }
+    if (IS_STRING(v)) return "string";
+    if (IS_BOOL(v)) return "bool";
+    if (IS_VOID(v)) return "void";
+    if (IS_LIST(v)) return "list";
+    if (IS_DICT(v)) return "dict";
+    if (IS_SET(v)) return "set";
+    if (IS_FUNCTION(v) || IS_CLOSURE(v)) return "function";
+    if (IS_CLASS(v)) return "class";
+    if (IS_INSTANCE(v)) return "instance";
+    if (IS_TENSOR(v)) return "tensor";
+    if (IS_MATRIX(v)) return "matrix";
+    return "object";
+}
+
+static bool jts_category_matches(const char* ann, Value v) {
+    if (strcmp(ann, "any") == 0) return true;
+    if (strcmp(ann, "int") == 0 || strcmp(ann, "integer") == 0) return strcmp(jts_type_category(v), "int") == 0;
+    if (strcmp(ann, "number") == 0) return IS_NUMERIC(v);
+    if (strcmp(ann, "bool") == 0 || strcmp(ann, "boolean") == 0) return IS_BOOL(v);
+    return strcmp(ann, jts_type_category(v)) == 0;
+}
+
+static int jts_type_param_index(ObjFunction* fn, const char* ann) {
+    for (int i = 0; i < fn->type_param_count; i++) {
+        if (strcmp(fn->type_params[i]->chars, ann) == 0) return i;
+    }
+    return -1;
+}
+
 /* ---- Operator overloading dispatch ----
    Binary: try left instance's left_name method with (left, right);
    else right instance's right_name method with (right, left).
@@ -546,6 +584,31 @@ static bool call(Value callee, int arg_count) {
         return false;
     }
 
+    const char* inferred_types[8] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    {
+        int check_count = arg_count < 16 ? arg_count : 16;
+        for (int i = 0; i < check_count; i++) {
+            ObjString* ann = function->param_types[i];
+            if (ann == NULL) continue;
+            Value arg = vm.stack_top[-arg_count + i];
+            int tp = jts_type_param_index(function, ann->chars);
+            if (tp >= 0) {
+                const char* cat = jts_type_category(arg);
+                if (inferred_types[tp] == NULL) {
+                    inferred_types[tp] = cat;
+                } else if (strcmp(inferred_types[tp], cat) != 0) {
+                    set_call_error("Generic type mismatch for parameter %d: expected %s (%s) but got %s",
+                                   i + 1, ann->chars, inferred_types[tp], cat);
+                    return false;
+                }
+            } else if (!jts_category_matches(ann->chars, arg)) {
+                set_call_error("Type mismatch for parameter %d: expected %s but got %s",
+                               i + 1, ann->chars, jts_type_category(arg));
+                return false;
+            }
+        }
+    }
+
     if (vm.frame_count == FRAMES_MAX) {
         set_call_error("Stack overflow.");
         return false;
@@ -599,6 +662,7 @@ static bool call(Value callee, int arg_count) {
     frame->destroy_pending = false;
     frame->op_pending = false;
     frame->op_pending_invert = false;
+    for (int gi = 0; gi < 8; gi++) frame->inferred_types[gi] = inferred_types[gi];
     return true;
 }
 
@@ -2521,6 +2585,20 @@ static InterpretResult run_inner(void) {
         }
 
         case OP_RETURN: {
+            if (!frame->has_pending_return && frame->function->return_type != NULL) {
+                ObjString* rann = frame->function->return_type;
+                int tp = jts_type_param_index(frame->function, rann->chars);
+                if (tp >= 0) {
+                    const char* expected = frame->inferred_types[tp];
+                    if (expected != NULL && strcmp(expected, jts_type_category(peek(0))) != 0) {
+                        if (raise_error(&frame, "Generic return type mismatch: expected %s (%s) but got %s", rann->chars, expected, jts_type_category(peek(0)))) { break; }
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                } else if (!jts_category_matches(rann->chars, peek(0))) {
+                    if (raise_error(&frame, "Return type mismatch: expected %s but got %s", rann->chars, jts_type_category(peek(0)))) { break; }
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+            }
             Value result;
             if (frame->has_pending_return) {
                 pop(); /* discard finished defer's result */
@@ -2774,6 +2852,7 @@ InterpretResult vm_resume_generator(ObjGenerator* generator) {
     frame->destroy_pending = false;
     frame->op_pending = false;
     frame->op_pending_invert = false;
+    for (int gi = 0; gi < 8; gi++) frame->inferred_types[gi] = NULL;
     
     // Restore saved local variables if this is a resume
     if (generator->ip > 0 && generator->saved_slot_count > 0) {

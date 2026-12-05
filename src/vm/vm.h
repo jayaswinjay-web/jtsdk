@@ -31,6 +31,7 @@ typedef struct {
     bool destroy_pending;
     bool op_pending;
     bool op_pending_invert;
+    const char* inferred_types[8];
 } CallFrame;
 
 typedef struct {

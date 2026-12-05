@@ -204,6 +204,9 @@ void collect_garbage(void) {
                 ObjFunction* fn = (ObjFunction*)obj;
                 if (fn->name != NULL) gray_push((Obj*)fn->name);
                 if (fn->owner_class != NULL) gray_push((Obj*)fn->owner_class);
+                for (int ti = 0; ti < fn->type_param_count; ti++) gray_push((Obj*)fn->type_params[ti]);
+                for (int ti = 0; ti < 16; ti++) if (fn->param_types[ti] != NULL) gray_push((Obj*)fn->param_types[ti]);
+                if (fn->return_type != NULL) gray_push((Obj*)fn->return_type);
                 mark_chunk_constants(&fn->chunk);
                 break;
             }
