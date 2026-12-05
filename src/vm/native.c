@@ -5550,32 +5550,69 @@ static NativeDef native_functions[] = {
     {NULL,     0, NULL}
 };
 
+/* Native dispatch used to linearly scan ~185 names with strcmp on every
+   call, penalizing late-table natives (regex_*, typed_*, profile_*).
+   A small open-addressing hash index (built once) makes lookup O(1). */
+#define NATIVE_HASH_SIZE 1024
+static int native_hash_table[NATIVE_HASH_SIZE]; /* index+1, 0 = empty */
+static bool native_hash_built = false;
+
+static unsigned native_name_hash(const char* s) {
+    unsigned h = 2166136261u;
+    while (*s != '\0') {
+        h ^= (unsigned char)*s++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void native_build_hash(void) {
+    if (native_hash_built) return;
+    for (int i = 0; i < NATIVE_HASH_SIZE; i++) native_hash_table[i] = 0;
+    for (int i = 0; native_functions[i].name != NULL; i++) {
+        unsigned slot = native_name_hash(native_functions[i].name) % NATIVE_HASH_SIZE;
+        while (native_hash_table[slot] != 0) {
+            slot = (slot + 1) % NATIVE_HASH_SIZE;
+        }
+        native_hash_table[slot] = i + 1;
+    }
+    native_hash_built = true;
+}
+
+static int native_lookup_index(const char* name) {
+    if (!native_hash_built) native_build_hash();
+    unsigned slot = native_name_hash(name) % NATIVE_HASH_SIZE;
+    while (native_hash_table[slot] != 0) {
+        int idx = native_hash_table[slot] - 1;
+        if (strcmp(name, native_functions[idx].name) == 0) return idx;
+        slot = (slot + 1) % NATIVE_HASH_SIZE;
+    }
+    return -1;
+}
+
 void register_native_functions(void) {
-    // Native functions are registered by name in the VM
-    // They're called via string matching in OP_CALL
+    // Native functions are dispatched by name from OP_CALL; build the
+    // hash index once (the table is static for the process lifetime).
+    native_build_hash();
 }
 
 bool native_exists(const char* name) {
-    for (int i = 0; native_functions[i].name != NULL; i++) {
-        if (strcmp(name, native_functions[i].name) == 0) return true;
-    }
-    return false;
+    return native_lookup_index(name) >= 0;
 }
 
 bool call_native(const char* name, int arg_count, Value* args, Value* result) {
     native_error_buf[0] = '\0';
-    for (int i = 0; native_functions[i].name != NULL; i++) {
-        if (strcmp(name, native_functions[i].name) == 0) {
-            if (native_functions[i].arity >= 0 &&
-                arg_count != native_functions[i].arity) {
-                native_set_last_error("JTS GO: %s() expects %d arguments but got %d.",
-                        name, native_functions[i].arity, arg_count);
-                fprintf(stderr, "JTS GO: %s() expects %d arguments but got %d.\n",
-                        name, native_functions[i].arity, arg_count);
-                return false;
-            }
-            return native_functions[i].function(arg_count, args, result);
+    int idx = native_lookup_index(name);
+    if (idx >= 0) {
+        if (native_functions[idx].arity >= 0 &&
+            arg_count != native_functions[idx].arity) {
+            native_set_last_error("JTS GO: %s() expects %d arguments but got %d.",
+                    name, native_functions[idx].arity, arg_count);
+            fprintf(stderr, "JTS GO: %s() expects %d arguments but got %d.\n",
+                    name, native_functions[idx].arity, arg_count);
+            return false;
         }
+        return native_functions[idx].function(arg_count, args, result);
     }
 #ifdef __EMSCRIPTEN__
     return false;

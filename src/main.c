@@ -68,6 +68,7 @@ static void print_usage(const char* program_name) {
     printf("  jts lsp                        Language server (JSON-RPC over stdio)\n");
     printf("  jts profile <file.jts> [--top N]  Run with call/instruction profiling\n");
     printf("  jts pkg <init|add|list|remove|update>  Manage scroll packages (jts.json)\n");
+    printf("  jts bench <file.jts> [--runs N]    Benchmark a script (default 5 runs)\n");
     printf("  jts <file.jts>                 Compile and run (same as run)\n");
     printf("  jts                            Interactive REPL\n");
     printf("\nOptions:\n");
@@ -458,6 +459,40 @@ static int profile_run_file(const char* path, int top_limit) {
     }
     if (result == INTERPRET_RUNTIME_ERROR) return 70;
     if (result == INTERPRET_COMPILE_ERROR) return 65;
+    return 0;
+}
+
+static int bench_run_file(const char* path, int runs) {
+    set_script_program_dir(path);
+    char* source = read_file(path);
+    double best = 0.0;
+    double total = 0.0;
+    int completed = 0;
+    for (int r = 0; r < runs; r++) {
+        double t0 = profile_now_ms();
+        init_vm();
+        InterpretResult result = interpret(source);
+        free_vm();
+        double dt = profile_now_ms() - t0;
+        if (result == INTERPRET_COMPILE_ERROR) {
+            fprintf(stderr, "Compilation failed.\n");
+            free_file(source);
+            return 65;
+        }
+        printf("Run %d: %.3f ms\n", r + 1, dt);
+        fflush(stdout);
+        if (result == INTERPRET_RUNTIME_ERROR) {
+            fprintf(stderr, "Runtime error on run %d.\n", r + 1);
+            free_file(source);
+            return 70;
+        }
+        if (completed == 0 || dt < best) best = dt;
+        total += dt;
+        completed++;
+    }
+    printf("Runs: %d  Best: %.3f ms  Average: %.3f ms\n",
+           completed, best, completed > 0 ? total / (double)completed : 0.0);
+    free_file(source);
     return 0;
 }
 
@@ -2459,7 +2494,7 @@ int main(int argc, const char* argv[]) {
         bool first_is_command_or_file = false;
         if (argc > 1) {
             const char* a1 = argv[1];
-            const char* commands[] = {"init", "new", "run", "build", "test", "fmt", "lint", "lsp", "profile", "pkg",
+            const char* commands[] = {"init", "new", "run", "build", "test", "fmt", "lint", "lsp", "profile", "pkg", "bench",
                 "--help", "-h", "--version", "-v", "--update", "-u", "--debug", NULL};
             for (int c = 0; commands[c] != NULL; c++) {
                 if (strcmp(a1, commands[c]) == 0) first_is_command_or_file = true;
@@ -2560,6 +2595,28 @@ int main(int argc, const char* argv[]) {
         }
         if (strcmp(argv[i], "pkg") == 0) {
             return jts_pkg_command(argc, argv, i + 1);
+        }
+        if (strcmp(argv[i], "bench") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Usage: jts bench <file.jts> [--runs N]\n");
+                return 1;
+            }
+            const char* bench_path = argv[++i];
+            int bench_runs = 5;
+            if (i + 1 < argc && strcmp(argv[i + 1], "--runs") == 0) {
+                if (i + 2 < argc) {
+                    bench_runs = atoi(argv[i + 2]);
+                    i += 2;
+                } else {
+                    fprintf(stderr, "Usage: jts bench <file.jts> [--runs N]\n");
+                    return 1;
+                }
+            }
+            if (bench_runs < 1 || bench_runs > 1000) {
+                fprintf(stderr, "Error: --runs must be between 1 and 1000\n");
+                return 1;
+            }
+            return bench_run_file(bench_path, bench_runs);
         }
         if (strcmp(argv[i], "fmt") == 0) {
             if (i + 1 < argc) return jts_fmt_file(argv[++i]);
