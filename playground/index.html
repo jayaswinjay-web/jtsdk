@@ -1,0 +1,448 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JTS GO Playground</title>
+  <meta name="description" content="Run JTS GO code in your browser - free online compiler and playground powered by WebAssembly.">
+  <link rel="icon" type="image/x-icon" href="../assets/favicon.ico">
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #171923;
+      --panel-2: #1d2130;
+      --border: #2a3145;
+      --text: #e6edf3;
+      --muted: #9aa4b2;
+      --accent: #4c8dff;
+      --accent-2: #7ee787;
+      --danger: #ff7b72;
+      --warn: #f2cc60;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border); background: #121623;
+      position: sticky; top: 0; z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .2px; }
+    .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent-2); box-shadow: 0 0 0 4px rgba(126,231,135,.12); }
+    .brand small { color: var(--muted); font-weight: 500; margin-left: 6px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    button, select, .btn {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      padding: 8px 12px; border-radius: 8px; font: inherit; cursor: pointer;
+    }
+    button:hover, select:hover { border-color: #3a4563; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 600; }
+    button.primary:hover { filter: brightness(1.05); }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    .status { font-size: 12px; color: var(--muted); padding: 0 4px; white-space: nowrap; }
+    .status.ok { color: var(--accent-2); }
+    .status.err { color: var(--danger); }
+    .status.warn { color: var(--warn); }
+    .layout {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 0; min-height: calc(100vh - 58px);
+    }
+    .pane { min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); }
+    .pane:last-child { border-right: 0; }
+    .pane-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--panel);
+      font-size: 13px; color: var(--muted);
+    }
+    .pane-head strong { color: var(--text); font-size: 13px; }
+    .editor-wrap { flex: 1; min-height: 280px; position: relative; }
+    #editor {
+      width: 100%; height: 100%; min-height: 420px; resize: none; margin: 0; padding: 16px;
+      border: 0; outline: none; background: #0d1117; color: #e6edf3;
+      font: 14px/1.55 var(--mono); tab-size: 4;
+    }
+    .io { display: grid; grid-template-rows: auto 160px 1fr; min-height: 0; flex: 1; }
+    .stdin-wrap, .out-wrap { display: flex; flex-direction: column; min-height: 0; }
+    #stdin {
+      width: 100%; min-height: 120px; resize: vertical; margin: 0; padding: 12px 16px;
+      border: 0; outline: none; background: #0d1117; color: #e6edf3;
+      font: 13px/1.5 var(--mono); border-bottom: 1px solid var(--border);
+    }
+    #output {
+      flex: 1; margin: 0; padding: 16px; overflow: auto; background: #0b0f14; color: #d7dde5;
+      font: 13px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; min-height: 240px;
+    }
+    .out-wrap .pane-head { border-top: 1px solid var(--border); }
+    .meta { padding: 8px 16px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); background: var(--panel); }
+    .kbd { font-family: var(--mono); background: #242b3d; padding: 1px 5px; border-radius: 4px; border: 1px solid #33405f; color: #c9d5e3; }
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; }
+      .pane { border-right: 0; border-bottom: 1px solid var(--border); }
+      #editor { min-height: 360px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <span>JTS GO Playground <small>browser runtime</small></span>
+    </div>
+    <div class="actions">
+      <select id="exampleSelect" aria-label="Example program">
+        <option value="hello">Hello</option>
+        <option value="variables">Variables & Math</option>
+        <option value="loops">Loops</option>
+        <option value="functions">Functions</option>
+        <option value="lists">Lists</option>
+        <option value="dicts">Dicts</option>
+        <option value="oop">Classes / OOP</option>
+        <option value="errors">Errors</option>
+        <option value="ml">ML / Tensors</option>
+      </select>
+      <button id="loadExampleBtn">Load Example</button>
+      <button id="shareBtn">Share URL</button>
+      <button id="compileBtn">Compile .jbc</button>
+      <button id="runBtn" class="primary">Run â–¸</button>
+      <span id="status" class="status warn">Loading runtime...</span>
+    </div>
+  </div>
+
+  <div class="layout">
+    <section class="pane">
+      <div class="pane-head">
+        <strong>main.jts</strong>
+        <span><span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> to run</span>
+      </div>
+      <div class="editor-wrap">
+        <textarea id="editor" spellcheck="false" aria-label="JTS source code"></textarea>
+      </div>
+      <div class="meta">Runs fully in your browser via WebAssembly. No server required. Perfect for Cloudflare Pages free hosting.</div>
+    </section>
+
+    <section class="pane">
+      <div class="io">
+        <div class="stdin-wrap">
+          <div class="pane-head"><strong>Program Input (stdin)</strong><span>One line per <code>ask()</code></span></div>
+          <textarea id="stdin" spellcheck="false" aria-label="Program stdin" placeholder="Optional input lines for ask()..."></textarea>
+        </div>
+        <div class="out-wrap">
+          <div class="pane-head"><strong>Output</strong><button id="clearBtn">Clear</button></div>
+          <pre id="output" aria-live="polite"></pre>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const EXAMPLES = {
+      hello: `say("Hello, JTS GO!")
+name = ask("What is your name? ")
+say("Welcome, " + name + "!")`,
+      variables: `x = 10
+y = 3
+say("x + y = " + str(x + y))
+say("x * y = " + str(x * y))
+say("x / y = " + str(x / y))
+
+pi = 3.14159
+say("pi type: " + type(pi))`,
+      loops: `say("Counting 1 to 5:")
+for i of 1 to 6
+    say(i)
+end
+
+say("While loop:")
+n = 3
+while n > 0
+    say("n = " + str(n))
+    n = n - 1
+end
+say("Liftoff!")`,
+      functions: `func greet(name)
+    return "Hello, " + name + "!"
+end
+
+func factorial(n)
+    if n <= 1
+        return 1
+    end
+    return n * factorial(n - 1)
+end
+
+say(greet("JTS GO"))
+say("factorial(5) = " + str(factorial(5)))`,
+      lists: `nums = [5, 3, 8, 1, 2]
+say("Original: " + str(nums))
+nums.sort()
+say("Sorted: " + str(nums))
+nums.append(9)
+say("After append: " + str(nums))
+say("Length: " + str(len(nums)))
+
+squares = [x * x for x of range(1, 6)]
+say("Squares: " + str(squares))`,
+      dicts: `person = {"name": "Alice", "age": 30, "lang": "JTS GO"}
+say(person["name"])
+say(person["age"])
+
+person["age"] = 31
+say("Updated age: " + str(person["age"]))
+
+for key of person
+    say(str(key) + ": " + str(person[key]))
+end`,
+      oop: `class Animal
+    func init(self, name)
+        self.name = name
+    end
+
+    func speak(self)
+        say(self.name + " makes a sound")
+    end
+end
+
+class Dog extends Animal
+    func speak(self)
+        say(self.name + " barks!")
+    end
+end
+
+a = new Animal("Creature")
+d = new Dog("Rex")
+a.speak()
+d.speak()`,
+      errors: `try
+    say("Before error")
+    throw "Something went wrong"
+catch e
+    say("Caught: " + e)
+finally
+    say("Cleanup always runs")
+end
+
+func safe_div(a, b)
+    if b == 0
+        throw "division by zero"
+    end
+    return a / b
+end
+
+try
+    say(safe_div(10, 2))
+    say(safe_div(10, 0))
+catch e
+    say("Error: " + e)
+end`,
+      ml: `t = tensor([1.0, 2.0, 3.0, 4.0])
+say("Tensor: " + str(t))
+
+say("sigmoid(0) = " + str(sigmoid(0)))
+say("relu(-5) = " + str(relu(-5)))
+say("relu(5) = " + str(relu(5)))
+
+pred = [1.0, 2.0, 3.0]
+actual = [1.1, 2.2, 2.9]
+say("MSE: " + str(mse(pred, actual)))`
+    };
+
+    const editor = document.getElementById('editor');
+    const stdinEl = document.getElementById('stdin');
+    const output = document.getElementById('output');
+    const statusEl = document.getElementById('status');
+    const runBtn = document.getElementById('runBtn');
+
+    let jtsReady = false;
+    let jtsRun = null;
+    let jtsCompile = null;
+    let stdinLines = [];
+    let stdinIndex = 0;
+
+    function setStatus(text, cls) {
+      statusEl.textContent = text;
+      statusEl.className = 'status ' + (cls || '');
+    }
+
+    function appendOutput(text) {
+      output.textContent += text;
+      output.scrollTop = output.scrollHeight;
+    }
+
+    function clearOutput() { output.textContent = ''; }
+
+    function loadExample(name) {
+      editor.value = EXAMPLES[name] || EXAMPLES.hello;
+      if (name === 'hello') stdinEl.value = 'World';
+      else stdinEl.value = '';
+      clearOutput();
+    }
+
+    function encodeState() {
+      const obj = { code: editor.value, stdin: stdinEl.value };
+      return btoa(unescape(encodeURIComponent(JSON.stringify(obj))));
+    }
+
+    function decodeState(hash) {
+      try {
+        const obj = JSON.parse(decodeURIComponent(escape(atob(hash))));
+        if (typeof obj.code === 'string') editor.value = obj.code;
+        if (typeof obj.stdin === 'string') stdinEl.value = obj.stdin;
+        return true;
+      } catch (_) { return false; }
+    }
+
+    window.JTS_stdin = function() {
+      if (stdinIndex < stdinLines.length) return stdinLines[stdinIndex++];
+      return null;
+    };
+
+    window.JTS_stdout = function(text) { appendOutput(text); };
+    window.JTS_stderr = function(text) { appendOutput(text); };
+
+    async function initJtsRuntime() {
+      if (typeof Module !== 'undefined' && Module.ccall) {
+        try {
+          jtsRun = Module.cwrap('jts_run_source', 'number', ['string']);
+          try { jtsCompile = Module.cwrap('jts_compile_source', 'number', ['string', 'string']); } catch (_) { jtsCompile = null; }
+          jtsReady = true;
+          setStatus('Runtime ready', 'ok');
+          runBtn.disabled = false;
+          return;
+        } catch (_) {}
+      }
+      setStatus('WASM not built - build with scripts/build-wasm', 'warn');
+      runBtn.disabled = false;
+    }
+
+    async function runCode() {
+      clearOutput();
+      const code = editor.value;
+      stdinLines = stdinEl.value.replace(/\r\n/g, '\n').split('\n');
+      if (stdinEl.value.length === 0) stdinLines = [];
+      stdinIndex = 0;
+
+      if (!jtsReady || !jtsRun) {
+        appendOutput('[JTS GO Playground]\n');
+        appendOutput('The WebAssembly runtime (jts.wasm/jts.js) is not loaded.\n\n');
+        appendOutput('To enable in-browser execution:\n');
+        appendOutput('  1. Install Emscripten SDK (emsdk)\n');
+        appendOutput('  2. Run: scripts/build-wasm.ps1 (Windows) or scripts/build-wasm.sh (POSIX)\n');
+        appendOutput('  3. Deploy the playground/ folder to Cloudflare Pages\n\n');
+        appendOutput('Your code was not executed, but it is ready below:\n\n');
+        appendOutput(code + '\n');
+        setStatus('Runtime not built', 'warn');
+        return;
+      }
+
+      setStatus('Running...', '');
+      runBtn.disabled = true;
+      await new Promise(r => setTimeout(r, 10));
+      try {
+        const rc = jtsRun(code);
+        if (rc === 0) setStatus('Finished (exit 0)', 'ok');
+        else setStatus('Finished (exit ' + rc + ')', 'err');
+      } catch (e) {
+        appendOutput('\n[Runtime error] ' + (e && e.message ? e.message : String(e)) + '\n');
+        setStatus('Runtime error', 'err');
+      } finally {
+        runBtn.disabled = false;
+      }
+    }
+
+    async function compileCode() {
+      clearOutput();
+      const code = editor.value;
+      if (!jtsReady || !jtsCompile) {
+        appendOutput('[JTS GO Playground]\nWASM runtime not loaded, or compile export unavailable. Build with scripts/build-wasm.*\n');
+        setStatus('Runtime not built', 'warn');
+        return;
+      }
+      setStatus('Compiling...', '');
+      await new Promise(r => setTimeout(r, 10));
+      try {
+        const rc = jtsCompile(code, '/main.jbc');
+        if (rc === 0) {
+          appendOutput('Compiled successfully: /main.jbc\n');
+          try {
+            const data = Module.FS.readFile('/main.jbc');
+            const blob = new Blob([data], { type: 'application/octet-stream' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'main.jbc';
+            a.click();
+            URL.revokeObjectURL(a.href);
+            appendOutput('Downloaded main.jbc\n');
+          } catch (e) {
+            appendOutput('Compiled, but could not read/download .jbc from MEMFS: ' + e.message + '\n');
+          }
+          setStatus('Compiled', 'ok');
+        } else {
+          appendOutput('Compilation failed (exit ' + rc + ')\n');
+          setStatus('Compile failed', 'err');
+        }
+      } catch (e) {
+        appendOutput('[Compile error] ' + (e && e.message ? e.message : String(e)) + '\n');
+        setStatus('Compile error', 'err');
+      }
+    }
+
+    document.getElementById('compileBtn').addEventListener('click', compileCode);
+    document.getElementById('runBtn').addEventListener('click', runCode);
+    document.getElementById('clearBtn').addEventListener('click', clearOutput);
+    document.getElementById('loadExampleBtn').addEventListener('click', () => {
+      loadExample(document.getElementById('exampleSelect').value);
+    });
+    document.getElementById('shareBtn').addEventListener('click', async () => {
+      location.hash = encodeState();
+      try {
+        await navigator.clipboard.writeText(location.href);
+        setStatus('Share URL copied', 'ok');
+      } catch (_) {
+        setStatus('URL updated in address bar', 'ok');
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runCode();
+      }
+      if (e.key === 'Tab' && document.activeElement === editor) {
+        e.preventDefault();
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+        editor.value = editor.value.substring(0, start) + '    ' + editor.value.substring(end);
+        editor.selectionStart = editor.selectionEnd = start + 4;
+      }
+    });
+
+    if (location.hash.length > 1) {
+      if (!decodeState(location.hash.slice(1))) loadExample('hello');
+    } else {
+      loadExample('hello');
+    }
+
+    // Emscripten Module hook: runtime will call Module.onRuntimeInitialized when ready.
+    window.Module = window.Module || {};
+    const prevInit = window.Module.onRuntimeInitialized;
+    window.Module.onRuntimeInitialized = function() {
+      if (typeof prevInit === 'function') prevInit();
+      initJtsRuntime();
+    };
+    window.Module.print = function(text) { appendOutput(text + '\n'); };
+    window.Module.printErr = function(text) { appendOutput(text + '\n'); };
+    window.Module.noInitialRun = true;
+    Module.locateFile = function(path){ if(path.endsWith('.wasm')) return './jts.bin'; return path; };
+
+    // If jts.js loads before this script runs in some setups, initRuntime handles it.
+    window.addEventListener('load', () => {
+      setTimeout(initJtsRuntime, 0);
+    });
+  </script>
+  <script src="./jts.js"></script>
+</body>
+</html>
+
+
