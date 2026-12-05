@@ -670,6 +670,16 @@ static InterpretResult run(void) {
             double b = AS_NUMBER(pop());
             double a = AS_NUMBER(pop());
             if (b == 0) {
+                Value err = OBJ_VAL(copy_string("Division by zero.", 16));
+                if (vm.handler_count > 0) {
+                    ExceptionHandler handler = vm.handlers[--vm.handler_count];
+                    vm.stack_top = handler.saved_stack_top;
+                    vm.frame_count = handler.saved_frame_count;
+                    frame = &vm.frames[vm.frame_count - 1];
+                    frame->ip = handler.handler_ip;
+                    push(err);
+                    break;
+                }
                 runtime_error("Division by zero.");
                 return INTERPRET_RUNTIME_ERROR;
             }
@@ -685,6 +695,16 @@ static InterpretResult run(void) {
             double b = AS_NUMBER(pop());
             double a = AS_NUMBER(pop());
             if (b == 0) {
+                Value err = OBJ_VAL(copy_string("Division by zero.", 16));
+                if (vm.handler_count > 0) {
+                    ExceptionHandler handler = vm.handlers[--vm.handler_count];
+                    vm.stack_top = handler.saved_stack_top;
+                    vm.frame_count = handler.saved_frame_count;
+                    frame = &vm.frames[vm.frame_count - 1];
+                    frame->ip = handler.handler_ip;
+                    push(err);
+                    break;
+                }
                 runtime_error("Division by zero.");
                 return INTERPRET_RUNTIME_ERROR;
             }
@@ -711,6 +731,16 @@ static InterpretResult run(void) {
             double b = AS_NUMBER(pop());
             double a = AS_NUMBER(pop());
             if (b == 0) {
+                Value err = OBJ_VAL(copy_string("Division by zero.", 16));
+                if (vm.handler_count > 0) {
+                    ExceptionHandler handler = vm.handlers[--vm.handler_count];
+                    vm.stack_top = handler.saved_stack_top;
+                    vm.frame_count = handler.saved_frame_count;
+                    frame = &vm.frames[vm.frame_count - 1];
+                    frame->ip = handler.handler_ip;
+                    push(err);
+                    break;
+                }
                 runtime_error("Division by zero.");
                 return INTERPRET_RUNTIME_ERROR;
             }

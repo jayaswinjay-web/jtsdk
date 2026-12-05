@@ -5,7 +5,11 @@
 #include <time.h>
 #include <float.h>
 
-#ifdef _WIN32
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
+
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -14,7 +18,7 @@
 typedef int socklen_t;
 #define GET_CWD _getcwd
 #define STRCASECMP _stricmp
-#else
+#elif !defined(__EMSCRIPTEN__)
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <unistd.h>
@@ -31,12 +35,28 @@ typedef int SOCKET;
 #define closesocket close
 #define GET_CWD getcwd
 #define STRCASECMP strcasecmp
+#else
+/* Emscripten/WASM: no native sockets, limited POSIX. */
+#include <unistd.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <strings.h>
+#include <errno.h>
+typedef int SOCKET;
+#define INVALID_SOCKET -1
+#define SOCKET_ERROR -1
+#define closesocket close
+#define GET_CWD getcwd
+#define STRCASECMP strcasecmp
 #endif
 
 /* Returns 1 if something is already listening on 127.0.0.1:port. */
 static int port_in_use(int port) {
     if (port <= 0 || port > 65535) return 0;
-#ifdef _WIN32
+#ifdef __EMSCRIPTEN__
+    (void)port;
+    return 0;
+#elif defined(_WIN32)
     SOCKET probe = socket(AF_INET, SOCK_STREAM, 0);
     if (probe == INVALID_SOCKET) return 0;
     struct sockaddr_in addr;
@@ -71,6 +91,7 @@ void set_program_args(int argc, const char** argv) {
 #include "vm/vm.h"
 #include "core/object.h"
 #include "core/memory.h"
+#include "gui/gui.h"
 
 static bool native_dict_pop(int arg_count, Value* args, Value* result);
 
@@ -96,6 +117,40 @@ static bool native_print(int arg_count, Value* args, Value* result) {
     return true;
 }
 
+#ifdef __EMSCRIPTEN__
+/* Uses Asyncify: suspends WASM until JS provides input. */
+EM_JS(char*, jts_read_stdin_js, (), {
+  return Asyncify.handleSleep(function(wakeUp) {
+    globalThis.__jtsWakeInput = function(s) {
+      try {
+        if (s === null || s === undefined) { wakeUp(0); return; }
+        s = String(s);
+        var mallocFn = (typeof _malloc === 'function') ? _malloc : Module._malloc;
+        var lenFn = (typeof lengthBytesUTF8 === 'function') ? lengthBytesUTF8 : Module.lengthBytesUTF8;
+        var strFn = (typeof stringToUTF8 === 'function') ? stringToUTF8 : Module.stringToUTF8;
+        var n = lenFn(s) + 1;
+        var buf = mallocFn(n);
+        strFn(s, buf, n);
+        wakeUp(buf);
+      } catch (e) {
+        console.error('JTS stdin wake error', e);
+        wakeUp(0);
+      }
+    };
+    try {
+      if (typeof globalThis.JTS_stdin_request === 'function') {
+        globalThis.JTS_stdin_request();
+      } else {
+        globalThis.__jtsWakeInput(null);
+      }
+    } catch (e) {
+      console.error('JTS stdin request error', e);
+      globalThis.__jtsWakeInput(null);
+    }
+  });
+});
+#endif
+
 static bool native_input(int arg_count, Value* args, Value* result) {
     if (arg_count > 0 && IS_STRING(args[0])) {
         printf("%s", AS_CSTRING(args[0]));
@@ -103,9 +158,31 @@ static bool native_input(int arg_count, Value* args, Value* result) {
     }
 
     char buffer[1024];
+    buffer[0] = '\0';
+    bool got = false;
+
+#ifdef __EMSCRIPTEN__
+    {
+        char* js = jts_read_stdin_js();
+        if (js != NULL) {
+            strncpy(buffer, js, sizeof(buffer) - 1);
+            buffer[sizeof(buffer) - 1] = '\0';
+            free(js);
+            got = true;
+        }
+    }
+#else
     if (fgets(buffer, sizeof(buffer), stdin) != NULL) {
+        got = true;
+    }
+#endif
+
+    if (got) {
         size_t len = strlen(buffer);
         if (len > 0 && buffer[len - 1] == '\n') {
+            buffer[--len] = '\0';
+        }
+        if (len > 0 && buffer[len - 1] == '\r') {
             buffer[--len] = '\0';
         }
 
@@ -113,7 +190,7 @@ static bool native_input(int arg_count, Value* args, Value* result) {
             *result = BOOL_VAL(true);
         } else if (len == 5 && memcmp(buffer, "false", 5) == 0) {
             *result = BOOL_VAL(false);
-        } else if (len == 3 && memcmp(buffer, "void", 3) == 0) {
+        } else if (len == 4 && memcmp(buffer, "void", 4) == 0) {
             *result = VOID_VAL;
         } else {
             char* end;
@@ -125,7 +202,8 @@ static bool native_input(int arg_count, Value* args, Value* result) {
             }
         }
     } else {
-        *result = OBJ_VAL(copy_string("", 0));
+        fprintf(stderr, "JTS GO: ask() expected input but no input was provided\n");
+        return false;
     }
     return true;
 }
@@ -598,6 +676,11 @@ static bool native_http_route(int arg_count, Value* args, Value* result) {
     return true;
 }
 
+/* Global state for the currently-handled HTTP request (set per-request) */
+static char g_http_method[16] = {0};
+static char g_http_path[256] = {0};
+static char g_http_body[8192] = {0};
+
 static bool native_http_start(int arg_count, Value* args, Value* result) {
     if (arg_count != 1) {
         fprintf(stderr, "JTS GO: http_start() expects 1 argument\n");
@@ -608,6 +691,11 @@ static bool native_http_start(int arg_count, Value* args, Value* result) {
         return false;
     }
 
+#ifdef __EMSCRIPTEN__
+    fprintf(stderr, "JTS GO: http_start() is not supported in the browser playground runtime\n");
+    *result = VOID_VAL;
+    return false;
+#else
     ObjHttpServer* server = AS_HTTP_SERVER(args[0]);
     int port = server->port;
 
@@ -703,7 +791,7 @@ static bool native_http_start(int arg_count, Value* args, Value* result) {
         SOCKET client_fd = accept(server_fd, (struct sockaddr*)&client_addr, &client_len);
         if (client_fd == INVALID_SOCKET) continue;
 
-        char request[4096] = {0};
+        char request[8192] = {0};
         int bytes_read = recv(client_fd, request, sizeof(request) - 1, 0);
         if (bytes_read <= 0) {
             closesocket(client_fd);
@@ -713,6 +801,54 @@ static bool native_http_start(int arg_count, Value* args, Value* result) {
         char method[16] = {0};
         char path[256] = {0};
         sscanf(request, "%15s %255s", method, path);
+
+        /* For POST/PUT/PATCH, read remaining body bytes after headers */
+        if (STRCASECMP(method, "GET") != 0) {
+            /* First ensure we have the header end */
+            int total_read = bytes_read;
+            while (!strstr(request, "\r\n\r\n") && total_read < (int)sizeof(request) - 1) {
+                int n = recv(client_fd, request + total_read, sizeof(request) - total_read - 1, 0);
+                if (n <= 0) break;
+                total_read += n;
+                request[total_read] = '\0';
+            }
+            /* Now read any remaining body bytes based on Content-Length */
+            char* hdr_end = strstr(request, "\r\n\r\n");
+            if (hdr_end) {
+                int headers_len = (int)(hdr_end - request) + 4;
+                /* Parse Content-Length from headers */
+                char* cl = strstr(request, "Content-Length:");
+                if (!cl) cl = strstr(request, "content-length:");
+                if (!cl) cl = strstr(request, "CONTENT-LENGTH:");
+                if (cl) {
+                    cl += 15; /* skip "Content-Length:" */
+                    while (*cl == ' ') cl++;
+                    int content_length = atoi(cl);
+                    int body_so_far = total_read - headers_len;
+                    while (body_so_far < content_length && total_read < (int)sizeof(request) - 1) {
+                        int n = recv(client_fd, request + total_read, sizeof(request) - total_read - 1, 0);
+                        if (n <= 0) break;
+                        total_read += n;
+                        request[total_read] = '\0';
+                        body_so_far = total_read - headers_len;
+                    }
+                }
+            }
+        }
+
+        /* Extract the request body (everything after the blank line) */
+        char* body_start = strstr(request, "\r\n\r\n");
+        if (body_start) {
+            body_start += 4;
+            strncpy(g_http_body, body_start, sizeof(g_http_body) - 1);
+            g_http_body[sizeof(g_http_body) - 1] = '\0';
+        } else {
+            g_http_body[0] = '\0';
+        }
+        strncpy(g_http_method, method, sizeof(g_http_method) - 1);
+        g_http_method[sizeof(g_http_method) - 1] = '\0';
+        strncpy(g_http_path, path, sizeof(g_http_path) - 1);
+        g_http_path[sizeof(g_http_path) - 1] = '\0';
 
         const char* resp_body = body;
         int resp_body_len = body_len;
@@ -725,6 +861,15 @@ static bool native_http_start(int arg_count, Value* args, Value* result) {
                 if (IS_STRING(route->body)) {
                     resp_body = AS_CSTRING(route->body);
                     resp_body_len = AS_STRING(route->body)->length;
+                } else if (IS_FUNCTION(route->body) || IS_CLOSURE(route->body)) {
+                    Value out;
+                    if (vm_invoke_http(route->body, 0, &out) && IS_STRING(out)) {
+                        resp_body = AS_CSTRING(out);
+                        resp_body_len = AS_STRING(out)->length;
+                    } else {
+                        resp_body = "handler returned non-string";
+                        resp_body_len = (int)strlen(resp_body);
+                    }
                 } else {
                     resp_body = "Route handler returned non-string";
                     resp_body_len = (int)strlen(resp_body);
@@ -769,6 +914,12 @@ static bool native_http_start(int arg_count, Value* args, Value* result) {
 
     *result = VOID_VAL;
     return true;
+#endif
+}
+
+static bool native_http_body(int arg_count, Value* args, Value* result) {
+    *result = OBJ_VAL(copy_string(g_http_body, (int)strlen(g_http_body)));
+    return true;
 }
 
 static bool native_http_request(int arg_count, Value* args, Value* result) {
@@ -781,6 +932,11 @@ static bool native_http_request(int arg_count, Value* args, Value* result) {
         return false;
     }
 
+#ifdef __EMSCRIPTEN__
+    fprintf(stderr, "JTS GO: http_request() is not supported in the browser playground runtime\n");
+    *result = VOID_VAL;
+    return false;
+#else
     const char* url = AS_CSTRING(args[0]);
 
     char host[256] = {0};
@@ -810,8 +966,11 @@ static bool native_http_request(int arg_count, Value* args, Value* result) {
 
 #ifdef _WIN32
     WSADATA wsa;
-    WSACleanup();
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    static bool wsa_initialized = false;
+    if (!wsa_initialized) {
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        wsa_initialized = true;
+    }
 #endif
 
     SOCKET sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -838,15 +997,32 @@ static bool native_http_request(int arg_count, Value* args, Value* result) {
         return false;
     }
 
-    char request[1024];
-    int req_len = snprintf(request, sizeof(request),
-        "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, host);
-    send(sock, request, req_len, 0);
+    const char* method = "GET";
+    const char* body_str = NULL;
+    int body_len = 0;
+    if (arg_count >= 2 && IS_STRING(args[1])) {
+        method = "POST";
+        body_str = AS_CSTRING(args[1]);
+        body_len = AS_STRING(args[1])->length;
+    }
 
-    char response[65536] = {0};
+    char* request_buf = (char*)malloc(8192);
+    int req_len;
+    if (body_str) {
+        req_len = snprintf(request_buf, 8192,
+            "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+            path, host, body_len, body_str);
+    } else {
+        req_len = snprintf(request_buf, 8192,
+            "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, host);
+    }
+    send(sock, request_buf, req_len, 0);
+    free(request_buf);
+
+    char* response = (char*)calloc(1, 65536);
     int total = 0;
     int n;
-    while ((n = recv(sock, response + total, sizeof(response) - total - 1, 0)) > 0) {
+    while ((n = recv(sock, response + total, 65535 - total, 0)) > 0) {
         total += n;
     }
     closesocket(sock);
@@ -857,14 +1033,16 @@ static bool native_http_request(int arg_count, Value* args, Value* result) {
     char* body_start = strstr(response, "\r\n\r\n");
     if (body_start) {
         body_start += 4;
-        int body_len = total - (int)(body_start - response);
-        list_append(result_list, OBJ_VAL(copy_string(body_start, body_len)));
+        int body_len2 = total - (int)(body_start - response);
+        list_append(result_list, OBJ_VAL(copy_string(body_start, body_len2)));
     } else {
         list_append(result_list, OBJ_VAL(copy_string("", 0)));
     }
+    free(response);
 
     *result = OBJ_VAL(result_list);
     return true;
+#endif
 }
 
 static bool native_sqrt(int arg_count, Value* args, Value* result) {
@@ -2292,6 +2470,23 @@ static bool native_set_add(int arg_count, Value* args, Value* result) {
     return true;
 }
 
+/* Method form: set.add(x) and dict.add(k, v). The compiler routes both here
+   by name, so the receiver decides which container is being mutated. */
+static bool native_add(int arg_count, Value* args, Value* result) {
+    if (arg_count == 2 && IS_SET(args[0])) {
+        set_add(AS_SET(args[0]), args[1]);
+        *result = args[0];
+        return true;
+    }
+    if (arg_count == 3 && IS_DICT(args[0])) {
+        dict_set(AS_DICT(args[0]), AS_STRING(args[1]), args[2]);
+        *result = args[0];
+        return true;
+    }
+    fprintf(stderr, "JTS GO: add() expects (set, value) or (dict, key, value)\n");
+    return false;
+}
+
 static bool native_set_remove(int arg_count, Value* args, Value* result) {
     if (arg_count != 2 || !IS_SET(args[0])) { fprintf(stderr, "JTS GO: set_remove() expects (set, value)\n"); return false; }
     set_remove(AS_SET(args[0]), args[1]);
@@ -2736,6 +2931,7 @@ static NativeDef native_functions[] = {
     {"http_route",  4, native_http_route},
     {"http_start",  1, native_http_start},
     {"http_request", -1, native_http_request},
+    {"http_body", 0, native_http_body},
     {"sqrt",   1, native_sqrt},
     {"file_exists", 1, native_file_exists},
     {"sin",    1, native_sin},
@@ -2809,6 +3005,7 @@ static NativeDef native_functions[] = {
     {"set", 1, native_set},
     {"list", 1, native_list_convert},
     {"set_add", 2, native_set_add},
+    {"add", 2, native_add},
     {"set_remove", 2, native_set_remove},
     {"set_contains", 2, native_set_contains},
     {"set_union", 2, native_set_union},
@@ -2861,5 +3058,9 @@ bool call_native(const char* name, int arg_count, Value* args, Value* result) {
             return native_functions[i].function(arg_count, args, result);
         }
     }
+#ifdef __EMSCRIPTEN__
     return false;
+#else
+    return call_gui_native(name, arg_count, args, result);
+#endif
 }

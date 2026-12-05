@@ -124,13 +124,13 @@
 
     <section class="pane">
       <div class="io">
-        <div class="stdin-wrap">
-          <div class="pane-head"><strong>Program Input (stdin)</strong><span>One value per line</span></div>
-          <textarea id="stdin" rows="2" spellcheck="false" aria-label="Program stdin" placeholder="Line 1: first ask()&#10;Line 2: second ask()" style="width:100%;box-sizing:border-box;padding:12px 14px;border:none;outline:none;resize:vertical;min-height:56px;background:#0d1524;color:var(--text);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"></textarea>
-        </div>
-        <div class="out-wrap">
-          <div class="pane-head"><strong>Output</strong><button id="clearBtn">Clear</button></div>
-          <pre id="output" aria-live="polite"></pre>
+        <div class="out-wrap" style="width:100%;">
+          <div class="pane-head"><strong>Terminal</strong><span style="color:var(--muted);font-size:12px;">Output + input (type here when asked)</span><button id="clearBtn">Clear</button></div>
+          <pre id="output" aria-live="polite" style="min-height:260px;margin:0;border-bottom:none;"></pre>
+          <div id="inputRow" style="display:none;border-top:1px solid #22314a;background:#0d1524;padding:8px 12px;display:none;align-items:center;gap:8px;">
+            <span style="color:#7ee787;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">&gt;</span>
+            <input id="termInput" type="text" spellcheck="false" placeholder="Type input and press Enter..." style="flex:1;min-width:120px;background:transparent;border:none;outline:none;color:var(--text);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:4px 0;" />
+          </div>
         </div>
       </div>
     </section>
@@ -249,16 +249,16 @@ say("MSE: " + str(mse(pred, actual)))`
     };
 
     const editor = document.getElementById('editor');
-    const stdinEl = document.getElementById('stdin');
     const output = document.getElementById('output');
     const statusEl = document.getElementById('status');
     const runBtn = document.getElementById('runBtn');
+    const inputRow = document.getElementById('inputRow');
+    const termInput = document.getElementById('termInput');
 
     let jtsReady = false;
     let jtsRun = null;
     let jtsCompile = null;
-    let stdinLines = [];
-    let stdinIndex = 0;
+    let inputResolver = null;
 
     function setStatus(text, cls) {
       statusEl.textContent = text;
@@ -274,13 +274,12 @@ say("MSE: " + str(mse(pred, actual)))`
 
     function loadExample(name) {
       editor.value = EXAMPLES[name] || EXAMPLES.hello;
-      if (name === 'hello') stdinEl.value = 'World';
-      else stdinEl.value = '';
+      
       clearOutput();
     }
 
     function encodeState() {
-      const obj = { code: editor.value, stdin: stdinEl.value };
+      const obj = { code: editor.value };
       return btoa(unescape(encodeURIComponent(JSON.stringify(obj))));
     }
 
@@ -288,46 +287,48 @@ say("MSE: " + str(mse(pred, actual)))`
       try {
         const obj = JSON.parse(decodeURIComponent(escape(atob(hash))));
         if (typeof obj.code === 'string') editor.value = obj.code;
-        if (typeof obj.stdin === 'string') stdinEl.value = obj.stdin;
+        
         return true;
       } catch (_) { return false; }
     }
 
-    window.JTS_stdin = function() {
-      if (stdinIndex < stdinLines.length) return stdinLines[stdinIndex++];
-      if (typeof prompt === 'function') {
-        const v = prompt('Enter input:');
-        if (v === null) return null;
-        return v;
-      }
-      return null;
+    window.JTS_stdin_request = function() {
+      if (inputRow) { inputRow.style.display = 'flex'; }
+      if (termInput) { termInput.value = ''; termInput.focus(); }
     };
+    window.JTS_stdin = function() { return null; };
 
     window.JTS_stdout = function(text) { appendOutput(text); };
     window.JTS_stderr = function(text) { appendOutput(text); };
 
     async function initJtsRuntime() {
-      if (typeof Module !== 'undefined' && Module.ccall) {
+      if (jtsReady) return;
+      if (typeof Module !== 'undefined' && (Module.cwrap || Module.ccall)) {
         try {
-          jtsRun = Module.cwrap('jts_run_source', 'number', ['string']);
-          try { jtsCompile = Module.cwrap('jts_compile_source', 'number', ['string', 'string']); } catch (_) { jtsCompile = null; }
-          jtsReady = true;
-          setStatus('Runtime ready', 'ok');
-          runBtn.disabled = false;
-          return;
+          if (!jtsRun) jtsRun = Module.cwrap('jts_run_source', 'number', ['string']);
+          try { if (!jtsCompile) jtsCompile = Module.cwrap('jts_compile_source', 'number', ['string', 'string']); } catch (_) { jtsCompile = null; }
+          if (jtsRun) {
+            jtsReady = true;
+            try { setStatus('Runtime ready', 'ok'); runBtn.disabled = false; } catch(_){}
+            return;
+          }
         } catch (_) {}
       }
-      setStatus('Runtime not ready. Please refresh the page.', 'warn');
-      runBtn.disabled = false;
+      setStatus('Loading runtime...', '');
+      setTimeout(initJtsRuntime, 300);
     }
 
     async function runCode() {
       clearOutput();
       const code = editor.value;
-      stdinLines = stdinEl.value.replace(/\r\n/g, '\n').split('\n');
-      if (stdinEl.value.length === 0) stdinLines = [];
-      stdinIndex = 0;
+      inputResolver = null;
+      if (inputRow) inputRow.style.display = 'none';
+      if (termInput) termInput.value = '';
 
+      if (!jtsReady || !jtsRun) {
+        setStatus('Loading runtime...', '');
+        for (let i = 0; i < 40; i++) { try { await initJtsRuntime(); } catch(_){} await new Promise(r => setTimeout(r, 250)); if (jtsReady && jtsRun) break; }
+      }
       if (!jtsReady || !jtsRun) {
         appendOutput('Runtime is not ready yet. Please refresh the page and try again.\n');
         setStatus('Runtime not ready', 'warn');
@@ -338,13 +339,15 @@ say("MSE: " + str(mse(pred, actual)))`
       runBtn.disabled = true;
       await new Promise(r => setTimeout(r, 10));
       try {
-        const rc = jtsRun(code);
+        const rc = await jtsRun(code);
         if (rc === 0) setStatus('Finished (exit 0)', 'ok');
         else setStatus('Finished (exit ' + rc + ')', 'err');
       } catch (e) {
         appendOutput('\n[Runtime error] ' + (e && e.message ? e.message : String(e)) + '\n');
         setStatus('Runtime error', 'err');
       } finally {
+        if (inputRow) inputRow.style.display = 'none';
+        inputResolver = null;
         runBtn.disabled = false;
       }
     }
@@ -389,6 +392,27 @@ say("MSE: " + str(mse(pred, actual)))`
     document.getElementById('compileBtn').addEventListener('click', compileCode);
     document.getElementById('runBtn').addEventListener('click', runCode);
     document.getElementById('clearBtn').addEventListener('click', clearOutput);
+    if (termInput) {
+      termInput.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          var val = termInput.value;
+          termInput.value = '';
+          if (inputRow) inputRow.style.display = 'none';
+          appendOutput(val + '\n');
+          if (typeof window.__jtsWakeInput === 'function') {
+            var wake = window.__jtsWakeInput;
+            window.__jtsWakeInput = null;
+            wake(val);
+          }
+        }
+      });
+    }
+    if (output) {
+      output.addEventListener('click', function() {
+        if (inputRow && inputRow.style.display !== 'none' && termInput) termInput.focus();
+      });
+    }
     document.getElementById('loadExampleBtn').addEventListener('click', () => {
       loadExample(document.getElementById('exampleSelect').value);
     });
