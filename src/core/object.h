@@ -90,6 +90,7 @@ typedef struct ObjClass {
     ObjString* name;
     Table methods;
     struct ObjClass* superclass;
+    bool is_abstract;
 } ObjClass;
 
 typedef struct ObjInstance {

@@ -97,6 +97,7 @@ typedef enum {
     OP_NAMESPACE,
     OP_NAMESPACE_SET,
     OP_CHECK_OVERRIDE,
+    OP_MARK_ABSTRACT,
 } OpCode;
 
 #endif

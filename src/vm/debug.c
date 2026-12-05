@@ -141,6 +141,7 @@ int disassemble_instruction(Chunk* chunk, int offset) {
         case OP_NAMESPACE:      return byte_instruction("OP_NAMESPACE", chunk, offset);
         case OP_NAMESPACE_SET:  return byte_instruction("OP_NAMESPACE_SET", chunk, offset);
         case OP_CHECK_OVERRIDE: return byte_instruction("OP_CHECK_OVERRIDE", chunk, offset);
+        case OP_MARK_ABSTRACT:  return simple_instruction("OP_MARK_ABSTRACT", offset);
         default:
             printf("Unknown opcode %d\n", instruction);
             return offset + 1;

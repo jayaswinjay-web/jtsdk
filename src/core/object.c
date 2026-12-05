@@ -165,6 +165,7 @@ ObjClass* new_class(ObjString* name) {
     ObjClass* klass = ALLOCATE_OBJ(ObjClass, OBJ_CLASS);
     klass->name = name;
     klass->superclass = NULL;
+    klass->is_abstract = false;
     init_table(&klass->methods);
     return klass;
 }

@@ -106,6 +106,7 @@ static JtsTokenType identifier_type(Scanner* scanner) {
         case 'a':
             if (scanner->current - scanner->start > 1) {
                 switch (scanner->start[1]) {
+                    case 'b': return check_keyword(scanner, 1, 7, "bstract", TOKEN_ABSTRACT);
                     case 'n': return check_keyword(scanner, 1, 2, "nd", TOKEN_AND);
                     case 'p': return check_keyword(scanner, 1, 5, "ppend", TOKEN_APPEND);
                     case 's':

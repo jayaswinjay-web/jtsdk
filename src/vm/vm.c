@@ -2176,11 +2176,23 @@ static InterpretResult run_inner(void) {
                 Value tmp;
                 int tmp_vis;
                 found = jts_find_method(k, name, &tmp, &tmp_vis);
+                if (!found && name->length < 250) {
+                    char buf[256];
+                    buf[0] = '\x05';
+                    memcpy(buf + 1, name->chars, (size_t)name->length);
+                    ObjString* ak = copy_string(buf, name->length + 1);
+                    found = table_get(&k->methods, ak, &tmp);
+                }
             }
             if (!found) {
                 if (raise_error(&frame, "Method '%s' does not override any superclass method.", name->chars)) { break; }
                 return INTERPRET_RUNTIME_ERROR;
             }
+            break;
+        }
+
+        case OP_MARK_ABSTRACT: {
+            AS_CLASS(peek(0))->is_abstract = true;
             break;
         }
 
@@ -2416,6 +2428,28 @@ static InterpretResult run_inner(void) {
             }
             if (!IS_CLASS(klass_val)) {
                 if (raise_error(&frame, "'%s' is not a class.", name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
+            }
+            {
+                ObjClass* klass = AS_CLASS(klass_val);
+                if (klass->is_abstract) {
+                    if (raise_error(&frame, "Cannot instantiate abstract class '%s'.", klass->name->chars)) { break; } return INTERPRET_RUNTIME_ERROR;
+                }
+                bool missing_abstract = false;
+                const char* missing_name = NULL;
+                for (int ei = 0; ei < klass->methods.capacity && !missing_abstract; ei++) {
+                    ObjString* key = klass->methods.entries[ei].key;
+                    if (key == NULL || key->length < 2 || key->chars[0] != '\x05') continue;
+                    ObjString* plain = copy_string(key->chars + 1, key->length - 1);
+                    Value tmp;
+                    int tmp_vis;
+                    if (!jts_find_method(klass, plain, &tmp, &tmp_vis)) {
+                        missing_abstract = true;
+                        missing_name = plain->chars;
+                    }
+                }
+                if (missing_abstract) {
+                    if (raise_error(&frame, "Class '%s' is abstract: it does not implement '%s'.", klass->name->chars, missing_name)) { break; } return INTERPRET_RUNTIME_ERROR;
+                }
             }
             ObjInstance* instance = new_instance(AS_CLASS(klass_val));
             push(OBJ_VAL(instance));

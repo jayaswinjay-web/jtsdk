@@ -39,6 +39,7 @@ typedef struct {
 
 static void expression(Compiler* compiler);
 static void lambda_expression_impl(Compiler* compiler, bool can_assign);
+static void class_declaration_impl(Compiler* compiler, bool is_abstract_class);
 static void statement(Compiler* compiler);
 static void declaration(Compiler* compiler);
 static void expression_statement(Compiler* compiler);
@@ -804,12 +805,17 @@ static void func_definition(Compiler* compiler) {
 }
 
 static void class_declaration(Compiler* compiler) {
+    class_declaration_impl(compiler, false);
+}
+
+static void class_declaration_impl(Compiler* compiler, bool is_abstract_class) {
     consume(compiler, TOKEN_IDENTIFIER, "Expect class name");
     Token class_name = compiler->previous;
     uint8_t name_constant = identifier_constant(compiler, &class_name);
     declare_variable(compiler);
 
     emit_bytes(compiler, OP_CLASS, name_constant);
+    if (is_abstract_class) emit_byte(compiler, OP_MARK_ABSTRACT);
 
     bool prev_has_super = compiler->has_superclass;
     Token prev_super_name = compiler->superclass_name;
@@ -842,7 +848,13 @@ static void class_declaration(Compiler* compiler) {
         int visibility = 0;
         bool is_virtual = false;
         bool is_override = false;
+        bool is_abstract_method = false;
         for (;;) {
+            if (compiler->current.type == TOKEN_ABSTRACT) {
+                is_abstract_method = true;
+                advance(compiler);
+                continue;
+            }
             if (compiler->current.type != TOKEN_IDENTIFIER) break;
             if (compiler->current.length == 7 && memcmp(compiler->current.start, "private", 7) == 0) {
                 visibility = 1;
@@ -854,6 +866,8 @@ static void class_declaration(Compiler* compiler) {
                 is_virtual = true;
             } else if (compiler->current.length == 8 && memcmp(compiler->current.start, "override", 8) == 0) {
                 is_override = true;
+            } else if (compiler->current.length == 8 && memcmp(compiler->current.start, "abstract", 8) == 0) {
+                is_abstract_method = true;
             } else {
                 break;
             }
@@ -864,7 +878,7 @@ static void class_declaration(Compiler* compiler) {
             consume(compiler, TOKEN_IDENTIFIER, "Expect method name");
             Token method_name = compiler->previous;
             uint8_t method_constant;
-            if (visibility == 0 && !is_virtual) {
+            if (visibility == 0 && !is_virtual && !is_abstract_method) {
                 method_constant = identifier_constant(compiler, &method_name);
             } else {
                 char mbuf[256];
@@ -872,11 +886,32 @@ static void class_declaration(Compiler* compiler) {
                     error(compiler, "Method name too long");
                     method_constant = identifier_constant(compiler, &method_name);
                 } else {
-                    mbuf[0] = visibility == 1 ? '\x02' : (visibility == 2 ? '\x03' : '\x04');
+                    mbuf[0] = is_abstract_method ? '\x05' : (visibility == 1 ? '\x02' : (visibility == 2 ? '\x03' : '\x04'));
                     memcpy(mbuf + 1, method_name.start, (size_t)method_name.length);
                     method_constant = make_constant(compiler,
                         OBJ_VAL(copy_string(mbuf, method_name.length + 1)));
                 }
+            }
+
+            if (is_abstract_method) {
+                Compiler fn_compiler;
+                Scanner saved_scanner;
+                Token saved_current;
+                Token saved_previous;
+                begin_function_compile(compiler, &fn_compiler, method_name,
+                                       method_name.start, true,
+                                       &saved_scanner, &saved_current, &saved_previous);
+                emit_return(&fn_compiler);
+                end_scope(&fn_compiler);
+                ObjFunction* function = fn_compiler.function;
+                compiler->had_error = fn_compiler.had_error;
+                compiler->current = fn_compiler.current;
+                compiler->previous = fn_compiler.previous;
+                if (fn_compiler.had_error) return;
+                uint8_t func_const = make_constant(compiler, OBJ_VAL(function));
+                emit_bytes(compiler, OP_CONSTANT, func_const);
+                emit_bytes(compiler, OP_METHOD, method_constant);
+                continue;
             }
 
             Compiler fn_compiler;
@@ -1182,6 +1217,9 @@ static void statement(Compiler* compiler) {
     } else if (match(compiler, TOKEN_ASK)) {
         input_expression(compiler, false);
         emit_byte(compiler, OP_POP);
+    } else if (match(compiler, TOKEN_ABSTRACT)) {
+        consume(compiler, TOKEN_CLASS, "Expect 'class' after 'abstract'");
+        class_declaration_impl(compiler, true);
     } else if (match(compiler, TOKEN_NAMESPACE)) {
         namespace_statement(compiler);
     } else if (match(compiler, TOKEN_FUNC)) {
