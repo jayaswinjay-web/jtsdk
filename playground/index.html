@@ -125,8 +125,8 @@
     <section class="pane">
       <div class="io">
         <div class="stdin-wrap">
-          <div class="pane-head"><strong>Program Input (stdin)</strong><span>Single-line input (like a normal compiler)</span></div>
-          <input id="stdin" type="text" spellcheck="false" aria-label="Program stdin" placeholder="Type input for ask() and press Run" style="width:100%;box-sizing:border-box;padding:12px 14px;border:none;outline:none;background:#0d1524;color:var(--text);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" />
+          <div class="pane-head"><strong>Program Input (stdin)</strong><span>One value per line</span></div>
+          <textarea id="stdin" rows="2" spellcheck="false" aria-label="Program stdin" placeholder="Line 1: first ask()&#10;Line 2: second ask()" style="width:100%;box-sizing:border-box;padding:12px 14px;border:none;outline:none;resize:vertical;min-height:56px;background:#0d1524;color:var(--text);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"></textarea>
         </div>
         <div class="out-wrap">
           <div class="pane-head"><strong>Output</strong><button id="clearBtn">Clear</button></div>
