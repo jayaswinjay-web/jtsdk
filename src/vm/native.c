@@ -3957,6 +3957,264 @@ static bool native_thread_yield(int arg_count, Value* args, Value* result) {
     return true;
 }
 
+/* ---- Typed containers (generics-style v1) ----
+   Containers are dicts carrying internal metadata:
+     typed_list: {"\x1ftyped": elem, "\x1fitems": ObjList}
+     typed_dict: {"\x1ftyped": elem, "\x1fmap": ObjDict}
+     typed_set:  {"\x1ftyped": elem, "\x1fset": ObjSet}
+   elem is one of "int", "number", "string", "bool", "any".
+   Element type mismatches are catchable errors. */
+static const char* jts_value_type_name(Value v) {
+    if (IS_STRING(v)) return "string";
+    if (IS_INT(v)) return "integer";
+    if (IS_NUMBER(v)) return "number";
+    if (IS_BOOL(v)) return "boolean";
+    if (IS_VOID(v)) return "void";
+    if (IS_LIST(v)) return "list";
+    if (IS_DICT(v)) return "dict";
+    if (IS_SET(v)) return "set";
+    if (IS_FUNCTION(v) || IS_CLOSURE(v)) return "function";
+    if (IS_CLASS(v)) return "class";
+    if (IS_INSTANCE(v)) return "instance";
+    if (IS_TENSOR(v)) return "tensor";
+    if (IS_MATRIX(v)) return "matrix";
+    return "object";
+}
+
+static bool jts_typed_elem_ok(const char* elem, Value v) {
+    if (strcmp(elem, "any") == 0) return true;
+    if (strcmp(elem, "int") == 0) {
+        if (IS_INT(v)) return true;
+        if (IS_NUMBER(v)) {
+            double d = AS_NUMBER(v);
+            return d == floor(d) && d >= -9223372036854775808.0 && d < 9223372036854775808.0;
+        }
+        return false;
+    }
+    if (strcmp(elem, "number") == 0) return IS_NUMERIC(v);
+    if (strcmp(elem, "string") == 0) return IS_STRING(v);
+    if (strcmp(elem, "bool") == 0) return IS_BOOL(v);
+    return false;
+}
+
+static bool jts_typed_elem_valid(const char* elem) {
+    return strcmp(elem, "int") == 0 || strcmp(elem, "number") == 0 ||
+           strcmp(elem, "string") == 0 || strcmp(elem, "bool") == 0 ||
+           strcmp(elem, "any") == 0;
+}
+
+static bool jts_typed_mismatch(const char* fname, const char* elem, Value v) {
+    native_set_last_error("%s(): expected %s value but got %s", fname, elem, jts_value_type_name(v));
+    fprintf(stderr, "JTS GO: %s(): expected %s value but got %s\n", fname, elem, jts_value_type_name(v));
+    return false;
+}
+
+static bool jts_typed_container(Value cont, const char* fname, const char** elem_out) {
+    if (!IS_DICT(cont)) {
+        native_set_last_error("%s(): expected a typed container", fname);
+        fprintf(stderr, "JTS GO: %s(): expected a typed container\n", fname);
+        return false;
+    }
+    Value t;
+    if (!dict_get(AS_DICT(cont), copy_string("\x1ftyped", 6), &t) || !IS_STRING(t)) {
+        native_set_last_error("%s(): expected a typed container", fname);
+        fprintf(stderr, "JTS GO: %s(): expected a typed container\n", fname);
+        return false;
+    }
+    *elem_out = AS_CSTRING(t);
+    return true;
+}
+
+static bool jts_typed_make(int arg_count, Value* args, Value* result,
+                           const char* fname, const char* inner_key, Obj* inner) {
+    if (arg_count != 1 || !IS_STRING(args[0])) {
+        fprintf(stderr, "JTS GO: %s() expects 1 element-type string argument\n", fname);
+        return false;
+    }
+    const char* elem = AS_CSTRING(args[0]);
+    if (!jts_typed_elem_valid(elem)) {
+        native_set_last_error("%s(): element type must be 'int', 'number', 'string', 'bool', or 'any'", fname);
+        fprintf(stderr, "JTS GO: %s(): element type must be 'int', 'number', 'string', 'bool', or 'any'\n", fname);
+        return false;
+    }
+    ObjDict* dict = new_dict();
+    dict_set(dict, copy_string("\x1ftyped", 6), OBJ_VAL(copy_string(elem, (int)strlen(elem))));
+    dict_set(dict, copy_string(inner_key, (int)strlen(inner_key)), OBJ_VAL(inner));
+    *result = OBJ_VAL(dict);
+    return true;
+}
+
+static bool jts_typed_inner_list(Value cont, const char* elem, ObjList** out) {
+    (void)elem;
+    Value inner;
+    if (!dict_get(AS_DICT(cont), copy_string("\x1fitems", 6), &inner) || !IS_LIST(inner)) return false;
+    *out = AS_LIST(inner);
+    return true;
+}
+
+static bool native_typed_list(int arg_count, Value* args, Value* result) {
+    return jts_typed_make(arg_count, args, result, "typed_list", "\x1fitems", (Obj*)new_list());
+}
+
+static bool native_typed_append(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: typed_append() expects 2 arguments\n"); return false; }
+    const char* elem;
+    if (!jts_typed_container(args[0], "typed_append", &elem)) return false;
+    if (!jts_typed_elem_ok(elem, args[1])) return jts_typed_mismatch("typed_append", elem, args[1]);
+    ObjList* items;
+    if (!jts_typed_inner_list(args[0], elem, &items)) {
+        native_set_last_error("typed_append(): expected a typed_list");
+        fprintf(stderr, "JTS GO: typed_append(): expected a typed_list\n");
+        return false;
+    }
+    list_append(items, args[1]);
+    *result = args[0];
+    return true;
+}
+
+static bool jts_typed_index(const char* fname, Value v, int* out) {
+    if (!IS_NUMERIC(v)) {
+        native_set_last_error("%s(): index must be a number", fname);
+        fprintf(stderr, "JTS GO: %s(): index must be a number\n", fname);
+        return false;
+    }
+    *out = (int)AS_NUMERIC(v);
+    return true;
+}
+
+static bool native_typed_get(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: typed_get() expects 2 arguments\n"); return false; }
+    const char* elem;
+    if (!jts_typed_container(args[0], "typed_get", &elem)) return false;
+    ObjList* items;
+    if (!jts_typed_inner_list(args[0], elem, &items)) {
+        native_set_last_error("typed_get(): expected a typed_list");
+        fprintf(stderr, "JTS GO: typed_get(): expected a typed_list\n");
+        return false;
+    }
+    int idx;
+    if (!jts_typed_index("typed_get", args[1], &idx)) return false;
+    if (idx < 0) idx += items->count;
+    if (idx < 0 || idx >= items->count) {
+        native_set_last_error("typed_get(): index out of bounds");
+        fprintf(stderr, "JTS GO: typed_get(): index out of bounds\n");
+        return false;
+    }
+    *result = items->values[idx];
+    return true;
+}
+
+static bool native_typed_len(int arg_count, Value* args, Value* result) {
+    if (arg_count != 1) { fprintf(stderr, "JTS GO: typed_len() expects 1 argument\n"); return false; }
+    const char* elem;
+    if (!jts_typed_container(args[0], "typed_len", &elem)) return false;
+    ObjList* items;
+    if (!jts_typed_inner_list(args[0], elem, &items)) {
+        native_set_last_error("typed_len(): expected a typed_list");
+        fprintf(stderr, "JTS GO: typed_len(): expected a typed_list\n");
+        return false;
+    }
+    *result = NUMBER_VAL(items->count);
+    return true;
+}
+
+static bool native_typed_list_set(int arg_count, Value* args, Value* result) {
+    if (arg_count != 3) { fprintf(stderr, "JTS GO: typed_list_set() expects 3 arguments\n"); return false; }
+    const char* elem;
+    if (!jts_typed_container(args[0], "typed_list_set", &elem)) return false;
+    ObjList* items;
+    if (!jts_typed_inner_list(args[0], elem, &items)) {
+        native_set_last_error("typed_list_set(): expected a typed_list");
+        fprintf(stderr, "JTS GO: typed_list_set(): expected a typed_list\n");
+        return false;
+    }
+    if (!jts_typed_elem_ok(elem, args[2])) return jts_typed_mismatch("typed_list_set", elem, args[2]);
+    int idx;
+    if (!jts_typed_index("typed_list_set", args[1], &idx)) return false;
+    if (idx < 0) idx += items->count;
+    if (idx < 0 || idx >= items->count) {
+        native_set_last_error("typed_list_set(): index out of bounds");
+        fprintf(stderr, "JTS GO: typed_list_set(): index out of bounds\n");
+        return false;
+    }
+    items->values[idx] = args[2];
+    *result = args[0];
+    return true;
+}
+
+static bool native_typed_dict(int arg_count, Value* args, Value* result) {
+    return jts_typed_make(arg_count, args, result, "typed_dict", "\x1fmap", (Obj*)new_dict());
+}
+
+static bool native_typed_dict_set(int arg_count, Value* args, Value* result) {
+    if (arg_count != 3 || !IS_STRING(args[1])) { fprintf(stderr, "JTS GO: typed_dict_set() expects (dict, string key, value)\n"); return false; }
+    const char* elem;
+    if (!jts_typed_container(args[0], "typed_dict_set", &elem)) return false;
+    if (!jts_typed_elem_ok(elem, args[2])) return jts_typed_mismatch("typed_dict_set", elem, args[2]);
+    Value inner;
+    if (!dict_get(AS_DICT(args[0]), copy_string("\x1fmap", 4), &inner) || !IS_DICT(inner)) {
+        native_set_last_error("typed_dict_set(): expected a typed_dict");
+        fprintf(stderr, "JTS GO: typed_dict_set(): expected a typed_dict\n");
+        return false;
+    }
+    dict_set(AS_DICT(inner), AS_STRING(args[1]), args[2]);
+    *result = args[0];
+    return true;
+}
+
+static bool native_typed_dict_get(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2 || !IS_STRING(args[1])) { fprintf(stderr, "JTS GO: typed_dict_get() expects (dict, string key)\n"); return false; }
+    const char* elem;
+    if (!jts_typed_container(args[0], "typed_dict_get", &elem)) return false;
+    Value inner;
+    if (!dict_get(AS_DICT(args[0]), copy_string("\x1fmap", 4), &inner) || !IS_DICT(inner)) {
+        native_set_last_error("typed_dict_get(): expected a typed_dict");
+        fprintf(stderr, "JTS GO: typed_dict_get(): expected a typed_dict\n");
+        return false;
+    }
+    Value found;
+    if (!dict_get(AS_DICT(inner), AS_STRING(args[1]), &found)) {
+        *result = VOID_VAL;
+        return true;
+    }
+    *result = found;
+    return true;
+}
+
+static bool native_typed_set(int arg_count, Value* args, Value* result) {
+    return jts_typed_make(arg_count, args, result, "typed_set", "\x1fset", (Obj*)new_set());
+}
+
+static bool native_typed_set_add(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: typed_set_add() expects 2 arguments\n"); return false; }
+    const char* elem;
+    if (!jts_typed_container(args[0], "typed_set_add", &elem)) return false;
+    if (!jts_typed_elem_ok(elem, args[1])) return jts_typed_mismatch("typed_set_add", elem, args[1]);
+    Value inner;
+    if (!dict_get(AS_DICT(args[0]), copy_string("\x1fset", 4), &inner) || !IS_SET(inner)) {
+        native_set_last_error("typed_set_add(): expected a typed_set");
+        fprintf(stderr, "JTS GO: typed_set_add(): expected a typed_set\n");
+        return false;
+    }
+    set_add(AS_SET(inner), args[1]);
+    *result = args[0];
+    return true;
+}
+
+static bool native_typed_set_contains(int arg_count, Value* args, Value* result) {
+    if (arg_count != 2) { fprintf(stderr, "JTS GO: typed_set_contains() expects 2 arguments\n"); return false; }
+    const char* elem;
+    if (!jts_typed_container(args[0], "typed_set_contains", &elem)) return false;
+    Value inner;
+    if (!dict_get(AS_DICT(args[0]), copy_string("\x1fset", 4), &inner) || !IS_SET(inner)) {
+        native_set_last_error("typed_set_contains(): expected a typed_set");
+        fprintf(stderr, "JTS GO: typed_set_contains(): expected a typed_set\n");
+        return false;
+    }
+    *result = BOOL_VAL(jts_typed_elem_ok(elem, args[1]) && set_contains(AS_SET(inner), args[1]));
+    return true;
+}
+
 typedef struct {
     const char* name;
     int arity;
@@ -4115,6 +4373,17 @@ static NativeDef native_functions[] = {
     {"thread_spawn", -1, native_thread_spawn},
     {"thread_join", 1, native_thread_join},
     {"thread_yield", 0, native_thread_yield},
+    {"typed_list", 1, native_typed_list},
+    {"typed_append", 2, native_typed_append},
+    {"typed_get", 2, native_typed_get},
+    {"typed_len", 1, native_typed_len},
+    {"typed_list_set", 3, native_typed_list_set},
+    {"typed_dict", 1, native_typed_dict},
+    {"typed_dict_set", 3, native_typed_dict_set},
+    {"typed_dict_get", 2, native_typed_dict_get},
+    {"typed_set", 1, native_typed_set},
+    {"typed_set_add", 2, native_typed_set_add},
+    {"typed_set_contains", 2, native_typed_set_contains},
     {NULL,     0, NULL}
 };
 
