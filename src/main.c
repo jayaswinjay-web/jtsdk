@@ -67,6 +67,7 @@ static void print_usage(const char* program_name) {
     printf("  jts lint <file.jts>            Report warnings for a file\n");
     printf("  jts lsp                        Language server (JSON-RPC over stdio)\n");
     printf("  jts profile <file.jts> [--top N]  Run with call/instruction profiling\n");
+    printf("  jts pkg <init|add|list|remove|update>  Manage scroll packages (jts.json)\n");
     printf("  jts <file.jts>                 Compile and run (same as run)\n");
     printf("  jts                            Interactive REPL\n");
     printf("\nOptions:\n");
@@ -1684,6 +1685,658 @@ static void debug_run_file(const char* path) {
     free_file(source);
 }
 
+/* ---- Package manager (jts pkg): local scroll packages via jts.json ----
+   Packages are installed into ./scrolls/<name>.jts (dotted names map to
+   subdirectories), which is exactly where bring_scroll()/`bring` looks.
+   The manifest records each package's source (local path or URL) so
+   `pkg update` can refresh installs. Installs are compile-checked. */
+#ifndef __EMSCRIPTEN__
+
+typedef struct {
+    char* name;
+    char* source;
+} PkgDep;
+
+typedef struct {
+    char* name;
+    PkgDep* deps;
+    int count;
+    int capacity;
+} PkgManifest;
+
+static char* pkg_strdup(const char* s) {
+    size_t n = strlen(s);
+    char* p = (char*)malloc(n + 1);
+    if (p != NULL) memcpy(p, s, n + 1);
+    return p;
+}
+
+static bool pkg_valid_name(const char* name) {
+    if (name == NULL) return false;
+    size_t len = strlen(name);
+    if (len == 0 || len > 100) return false;
+    if (name[0] == '.' || name[len - 1] == '.') return false;
+    if (strstr(name, "..") != NULL) return false;
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static bool pkg_is_url(const char* s) {
+    return strncmp(s, "http://", 7) == 0 || strncmp(s, "https://", 8) == 0;
+}
+
+static bool pkg_url_safe(const char* url) {
+    /* Rejected characters would break or inject into the system() shell
+       command used for the curl download. */
+    return strpbrk(url, "\"'`&|<>^% \t\r\n") == NULL;
+}
+
+static void pkg_rel_path(const char* name, char* out, size_t outsize) {
+    size_t i = 0;
+    for (const char* p = name; *p != '\0' && i + 1 < outsize; p++) {
+        out[i++] = (*p == '.') ? '/' : *p;
+    }
+    out[i] = '\0';
+}
+
+static void pkg_dest_path(const char* name, char* out, size_t outsize) {
+    char rel[256];
+    pkg_rel_path(name, rel, sizeof(rel));
+    snprintf(out, outsize, "scrolls/%s.jts", rel);
+}
+
+static void pkg_ensure_dir(const char* path) {
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "%s", path);
+    for (char* p = buf + 1; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\') {
+            char sep = *p;
+            *p = '\0';
+#ifdef _WIN32
+            _mkdir(buf);
+#else
+            mkdir(buf, 0777);
+#endif
+            *p = sep;
+        }
+    }
+#ifdef _WIN32
+    _mkdir(buf);
+#else
+    mkdir(buf, 0777);
+#endif
+}
+
+static void pkg_ensure_parent_dirs(const char* path) {
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "%s", path);
+    char* slash = strrchr(buf, '/');
+    char* bslash = strrchr(buf, '\\');
+    char* last = slash > bslash ? slash : bslash;
+    if (last != NULL) {
+        *last = '\0';
+        pkg_ensure_dir(buf);
+    }
+}
+
+static char* pkg_read_text(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (f == NULL) return NULL;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < 0) { fclose(f); return NULL; }
+    char* buf = (char*)malloc((size_t)size + 1);
+    if (buf == NULL) { fclose(f); return NULL; }
+    size_t got = fread(buf, 1, (size_t)size, f);
+    fclose(f);
+    buf[got] = '\0';
+    return buf;
+}
+
+static bool pkg_copy_file(const char* src, const char* dst) {
+    FILE* in = fopen(src, "rb");
+    if (in == NULL) return false;
+    pkg_ensure_parent_dirs(dst);
+    FILE* out = fopen(dst, "wb");
+    if (out == NULL) { fclose(in); return false; }
+    unsigned char buf[8192];
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
+    }
+    fclose(in);
+    if (fclose(out) != 0) ok = false;
+    return ok;
+}
+
+static bool pkg_download(const char* url, const char* dst) {
+    if (!pkg_url_safe(url)) {
+        fprintf(stderr, "Error: URL contains characters that are not allowed: %s\n", url);
+        return false;
+    }
+    pkg_ensure_parent_dirs(dst);
+    char cmd[2048];
+    snprintf(cmd, sizeof(cmd), "curl -fsSL \"%s\" -o \"%s\"", url, dst);
+    int rc = system(cmd);
+    if (rc != 0) {
+        remove(dst);
+        fprintf(stderr, "Error: download failed (curl exit %d): %s\n", rc, url);
+        return false;
+    }
+    return true;
+}
+
+static bool pkg_check_compiles(const char* path) {
+    char* source = pkg_read_text(path);
+    if (source == NULL) return false;
+    init_vm();
+    Chunk chunk;
+    init_chunk(&chunk);
+    bool ok = compile(source, &chunk);
+    free_chunk(&chunk);
+    free_vm();
+    free(source);
+    return ok;
+}
+
+static void pkg_manifest_free(PkgManifest* m) {
+    free(m->name);
+    for (int i = 0; i < m->count; i++) {
+        free(m->deps[i].name);
+        free(m->deps[i].source);
+    }
+    free(m->deps);
+    m->name = NULL;
+    m->deps = NULL;
+    m->count = 0;
+    m->capacity = 0;
+}
+
+static void pkg_manifest_add(PkgManifest* m, const char* name, const char* source) {
+    if (m->count == m->capacity) {
+        int ncap = m->capacity == 0 ? 8 : m->capacity * 2;
+        m->deps = (PkgDep*)realloc(m->deps, sizeof(PkgDep) * (size_t)ncap);
+        m->capacity = ncap;
+    }
+    m->deps[m->count].name = pkg_strdup(name);
+    m->deps[m->count].source = pkg_strdup(source);
+    m->count++;
+}
+
+static int pkg_manifest_find(PkgManifest* m, const char* name) {
+    for (int i = 0; i < m->count; i++) {
+        if (strcmp(m->deps[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
+static void pkg_default_name(char* out, size_t outsize) {
+    char cwd[1024];
+    if (_getcwd(cwd, sizeof(cwd)) == NULL) {
+        snprintf(out, outsize, "app");
+        return;
+    }
+    char* slash = strrchr(cwd, '\\');
+    char* fslash = strrchr(cwd, '/');
+    char* last = slash > fslash ? slash : fslash;
+    const char* base = last != NULL ? last + 1 : cwd;
+    if (base[0] == '\0') base = "app";
+    snprintf(out, outsize, "%s", base);
+}
+
+/* Parse one JSON string at *cursor (pointing at '"'). Returns malloc'd
+   unescaped value and advances *cursor past the closing quote, or NULL. */
+static char* pkg_parse_json_string(const char** cursor) {
+    const char* p = *cursor;
+    if (*p != '"') return NULL;
+    p++;
+    size_t cap = 64, len = 0;
+    char* out = (char*)malloc(cap);
+    if (out == NULL) return NULL;
+    while (*p != '\0' && *p != '"') {
+        char c = *p++;
+        if (c == '\\' && *p != '\0') {
+            char e = *p++;
+            c = (e == 'n') ? '\n' : (e == 't') ? '\t' : (e == 'r') ? '\r' : e;
+        }
+        if (len + 2 > cap) {
+            cap *= 2;
+            out = (char*)realloc(out, cap);
+        }
+        out[len++] = c;
+    }
+    if (*p == '"') p++;
+    out[len] = '\0';
+    *cursor = p;
+    return out;
+}
+
+static const char* pkg_skip_ws(const char* p) {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    return p;
+}
+
+static bool pkg_load_manifest(PkgManifest* m) {
+    m->name = NULL;
+    m->deps = NULL;
+    m->count = 0;
+    m->capacity = 0;
+    char* text = pkg_read_text("jts.json");
+    if (text == NULL) {
+        char def[256];
+        pkg_default_name(def, sizeof(def));
+        m->name = pkg_strdup(def);
+        return false;
+    }
+    const char* p = text;
+    const char* name_key = strstr(p, "\"name\"");
+    if (name_key != NULL) {
+        const char* q = pkg_skip_ws(name_key + 6);
+        if (*q == ':') {
+            q = pkg_skip_ws(q + 1);
+            m->name = pkg_parse_json_string(&q);
+        }
+    }
+    if (m->name == NULL) m->name = pkg_strdup("app");
+    const char* deps_key = strstr(p, "\"dependencies\"");
+    if (deps_key != NULL) {
+        const char* q = strchr(deps_key, '{');
+        if (q != NULL) {
+            q++;
+            for (;;) {
+                q = pkg_skip_ws(q);
+                if (*q == ',' ) { q++; continue; }
+                if (*q == '}' || *q == '\0') break;
+                char* dep_name = pkg_parse_json_string(&q);
+                if (dep_name == NULL) break;
+                q = pkg_skip_ws(q);
+                if (*q != ':') { free(dep_name); break; }
+                q = pkg_skip_ws(q + 1);
+                char* dep_source = pkg_parse_json_string(&q);
+                if (dep_source == NULL) { free(dep_name); break; }
+                pkg_manifest_add(m, dep_name, dep_source);
+                free(dep_name);
+                free(dep_source);
+            }
+        }
+    }
+    free(text);
+    return true;
+}
+
+static void pkg_sb_put_json_string(StrBuf* sb, const char* s) {
+    sb_printf(sb, "\"");
+    for (const char* p = s; *p != '\0'; p++) {
+        if (*p == '"' || *p == '\\') sb_printf(sb, "\\%c", *p);
+        else if (*p == '\n') sb_puts(sb, "\\n");
+        else if (*p == '\t') sb_puts(sb, "\\t");
+        else if (*p == '\r') sb_puts(sb, "\\r");
+        else sb_printf(sb, "%c", *p);
+    }
+    sb_printf(sb, "\"");
+}
+
+static bool pkg_save_manifest(PkgManifest* m) {
+    StrBuf sb;
+    sb_init(&sb);
+    sb_puts(&sb, "{\n  \"name\": ");
+    pkg_sb_put_json_string(&sb, m->name != NULL ? m->name : "app");
+    sb_puts(&sb, ",\n  \"version\": \"1.0.0\",\n  \"dependencies\": {");
+    for (int i = 0; i < m->count; i++) {
+        if (i > 0) sb_puts(&sb, ",");
+        sb_puts(&sb, "\n    ");
+        pkg_sb_put_json_string(&sb, m->deps[i].name);
+        sb_puts(&sb, ": ");
+        pkg_sb_put_json_string(&sb, m->deps[i].source);
+    }
+    if (m->count > 0) sb_puts(&sb, "\n  ");
+    sb_puts(&sb, "}\n}\n");
+    FILE* f = fopen("jts.json", "w");
+    if (f == NULL) { sb_free(&sb); return false; }
+    fputs(sb.buf, f);
+    bool ok = fclose(f) == 0;
+    sb_free(&sb);
+    return ok;
+}
+
+static bool pkg_install_source(const char* name, const char* source, char* dest_out, size_t dest_size) {
+    pkg_dest_path(name, dest_out, dest_size);
+    bool ok;
+    if (pkg_is_url(source)) {
+        ok = pkg_download(source, dest_out);
+    } else {
+        ok = pkg_copy_file(source, dest_out);
+    }
+    if (!ok) return false;
+    if (!pkg_check_compiles(dest_out)) {
+        fprintf(stderr, "Error: '%s' does not compile; package not installed.\n", dest_out);
+        remove(dest_out);
+        return false;
+    }
+    return true;
+}
+
+static void pkg_print_usage(void) {
+    printf("Usage:\n");
+    printf("  jts pkg init [name]                  Create jts.json + scrolls/ directory\n");
+    printf("  jts pkg add <name> <source>          Install a package (local path or URL) into scrolls/\n");
+    printf("  jts pkg add <url-or-name>            Install from URL or ./<name>.jts / ./vendor/<name>.jts\n");
+    printf("  jts pkg list                         List manifest dependencies and installed scrolls\n");
+    printf("  jts pkg remove <name>                Remove an installed package\n");
+    printf("  jts pkg update [name]                Refresh package(s) from their recorded sources\n");
+}
+
+static int jts_pkg_command(int argc, const char* argv[], int start) {
+    if (start >= argc || strcmp(argv[start], "--help") == 0 || strcmp(argv[start], "-h") == 0 || strcmp(argv[start], "help") == 0) {
+        pkg_print_usage();
+        return start >= argc ? 1 : 0;
+    }
+    const char* sub = argv[start];
+
+    if (strcmp(sub, "init") == 0) {
+        FILE* existing = fopen("jts.json", "rb");
+        if (existing != NULL) {
+            fclose(existing);
+            fprintf(stderr, "Error: 'jts.json' already exists in this folder.\n");
+            return 1;
+        }
+        PkgManifest m;
+        pkg_load_manifest(&m);
+        if (start + 1 < argc) {
+            if (!pkg_valid_name(argv[start + 1])) {
+                fprintf(stderr, "Error: invalid project name '%s'\n", argv[start + 1]);
+                pkg_manifest_free(&m);
+                return 1;
+            }
+            free(m.name);
+            m.name = pkg_strdup(argv[start + 1]);
+        }
+        pkg_ensure_dir("scrolls");
+        if (!pkg_save_manifest(&m)) {
+            fprintf(stderr, "Error: cannot write 'jts.json'\n");
+            pkg_manifest_free(&m);
+            return 1;
+        }
+        printf("Created: jts.json\n");
+        printf("Created: scrolls/\n");
+        printf("Add packages with: jts pkg add <name> <source>\n");
+        pkg_manifest_free(&m);
+        return 0;
+    }
+
+    if (strcmp(sub, "add") == 0) {
+        const char* name = NULL;
+        const char* source = NULL;
+        char name_buf[256];
+        char url_name[256];
+        if (start + 2 < argc) {
+            name = argv[start + 1];
+            source = argv[start + 2];
+        } else if (start + 1 < argc) {
+            const char* arg = argv[start + 1];
+            if (pkg_is_url(arg)) {
+                const char* base = strrchr(arg, '/');
+                base = base != NULL ? base + 1 : arg;
+                snprintf(url_name, sizeof(url_name), "%s", base);
+                char* q = strpbrk(url_name, "?#");
+                if (q != NULL) *q = '\0';
+                size_t blen = strlen(url_name);
+                if (blen > 4 && strcmp(url_name + blen - 4, ".jts") == 0) url_name[blen - 4] = '\0';
+                name = url_name;
+                source = arg;
+            } else {
+                name = arg;
+                char rel[256];
+                pkg_rel_path(arg, rel, sizeof(rel));
+                char candidate[512];
+                char* candidates[3];
+                snprintf(candidate, sizeof(candidate), "./%s.jts", rel);
+                candidates[0] = pkg_strdup(candidate);
+                snprintf(candidate, sizeof(candidate), "./vendor/%s.jts", rel);
+                candidates[1] = pkg_strdup(candidate);
+                snprintf(candidate, sizeof(candidate), "./scrolls-src/%s.jts", rel);
+                candidates[2] = pkg_strdup(candidate);
+                source = NULL;
+                for (int i = 0; i < 3; i++) {
+                    FILE* cf = fopen(candidates[i], "rb");
+                    if (cf != NULL) {
+                        fclose(cf);
+                        source = candidates[i];
+                        break;
+                    }
+                }
+                if (source == NULL) {
+                    fprintf(stderr, "Error: cannot find a local source for '%s'\n", arg);
+                    fprintf(stderr, "Tried: ./%s.jts, ./vendor/%s.jts, ./scrolls-src/%s.jts\n", rel, rel, rel);
+                    fprintf(stderr, "Or pass an explicit source: jts pkg add %s <path-or-url>\n", arg);
+                    for (int i = 0; i < 3; i++) free(candidates[i]);
+                    return 1;
+                }
+                snprintf(name_buf, sizeof(name_buf), "%s", source);
+                name = arg;
+                (void)name_buf;
+                PkgManifest pre_m;
+                bool had_manifest = pkg_load_manifest(&pre_m);
+                pkg_manifest_free(&pre_m);
+                (void)had_manifest;
+                char dest[512];
+                if (!pkg_valid_name(name)) {
+                    fprintf(stderr, "Error: invalid package name '%s'\n", name);
+                    for (int i = 0; i < 3; i++) free(candidates[i]);
+                    return 1;
+                }
+                if (!pkg_install_source(name, source, dest, sizeof(dest))) {
+                    for (int i = 0; i < 3; i++) free(candidates[i]);
+                    return 1;
+                }
+                PkgManifest m;
+                pkg_load_manifest(&m);
+                int idx = pkg_manifest_find(&m, name);
+                if (idx >= 0) {
+                    free(m.deps[idx].source);
+                    m.deps[idx].source = pkg_strdup(source);
+                } else {
+                    pkg_manifest_add(&m, name, source);
+                }
+                if (!pkg_save_manifest(&m)) {
+                    fprintf(stderr, "Error: cannot write 'jts.json'\n");
+                    pkg_manifest_free(&m);
+                    for (int i = 0; i < 3; i++) free(candidates[i]);
+                    return 1;
+                }
+                printf("Added %s -> %s\n", name, dest);
+                pkg_manifest_free(&m);
+                for (int i = 0; i < 3; i++) free(candidates[i]);
+                return 0;
+            }
+        } else {
+            fprintf(stderr, "Usage: jts pkg add <name> <source>\n");
+            return 1;
+        }
+        if (!pkg_valid_name(name)) {
+            fprintf(stderr, "Error: invalid package name '%s'\n", name);
+            return 1;
+        }
+        char dest[512];
+        if (!pkg_install_source(name, source, dest, sizeof(dest))) return 1;
+        PkgManifest m;
+        pkg_load_manifest(&m);
+        int idx = pkg_manifest_find(&m, name);
+        if (idx >= 0) {
+            free(m.deps[idx].source);
+            m.deps[idx].source = pkg_strdup(source);
+        } else {
+            pkg_manifest_add(&m, name, source);
+        }
+        if (!pkg_save_manifest(&m)) {
+            fprintf(stderr, "Error: cannot write 'jts.json'\n");
+            pkg_manifest_free(&m);
+            return 1;
+        }
+        printf("Added %s -> %s\n", name, dest);
+        pkg_manifest_free(&m);
+        return 0;
+    }
+
+    if (strcmp(sub, "list") == 0) {
+        PkgManifest m;
+        bool had_manifest = pkg_load_manifest(&m);
+        bool any = false;
+        if (had_manifest && m.count > 0) {
+            printf("Packages (jts.json):\n");
+            for (int i = 0; i < m.count; i++) {
+                printf("  %s <- %s\n", m.deps[i].name, m.deps[i].source);
+            }
+            any = true;
+        }
+        pkg_manifest_free(&m);
+        /* Installed top-level scrolls */
+        char** installed = NULL;
+        int icount = 0, icap = 0;
+#ifdef _WIN32
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA("scrolls/*.jts", &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                if (icount == icap) { icap = icap == 0 ? 8 : icap * 2; installed = (char**)realloc(installed, sizeof(char*) * (size_t)icap); }
+                installed[icount] = pkg_strdup(fd.cFileName);
+                icount++;
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+#else
+        DIR* dir = opendir("scrolls");
+        if (dir != NULL) {
+            struct dirent* ent;
+            while ((ent = readdir(dir)) != NULL) {
+                size_t eln = strlen(ent->d_name);
+                if (eln <= 4 || strcmp(ent->d_name + eln - 4, ".jts") != 0) continue;
+                if (icount == icap) { icap = icap == 0 ? 8 : icap * 2; installed = (char**)realloc(installed, sizeof(char*) * (size_t)icap); }
+                installed[icount] = pkg_strdup(ent->d_name);
+                icount++;
+            }
+            closedir(dir);
+        }
+#endif
+        if (icount > 0) {
+            /* simple insertion sort for stable output */
+            for (int i = 1; i < icount; i++) {
+                char* key = installed[i];
+                int j = i - 1;
+                while (j >= 0 && strcmp(installed[j], key) > 0) { installed[j + 1] = installed[j]; j--; }
+                installed[j + 1] = key;
+            }
+            printf("Installed scrolls (scrolls/):\n");
+            for (int i = 0; i < icount; i++) {
+                size_t ln = strlen(installed[i]);
+                installed[i][ln - 4] = '\0';
+                printf("  %s\n", installed[i]);
+            }
+            any = true;
+        }
+        for (int i = 0; i < icount; i++) free(installed[i]);
+        free(installed);
+        if (!any) {
+            printf("No packages installed.\n");
+            printf("Run: jts pkg add <name> <source>\n");
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "remove") == 0) {
+        if (start + 1 >= argc) {
+            fprintf(stderr, "Usage: jts pkg remove <name>\n");
+            return 1;
+        }
+        const char* name = argv[start + 1];
+        if (!pkg_valid_name(name)) {
+            fprintf(stderr, "Error: invalid package name '%s'\n", name);
+            return 1;
+        }
+        PkgManifest m;
+        bool had_manifest = pkg_load_manifest(&m);
+        int idx = had_manifest ? pkg_manifest_find(&m, name) : -1;
+        char dest[512];
+        pkg_dest_path(name, dest, sizeof(dest));
+        FILE* df = fopen(dest, "rb");
+        bool file_exists = df != NULL;
+        if (df != NULL) fclose(df);
+        if (idx < 0 && !file_exists) {
+            fprintf(stderr, "Error: package '%s' is not installed.\n", name);
+            pkg_manifest_free(&m);
+            return 1;
+        }
+        if (file_exists) remove(dest);
+        if (idx >= 0) {
+            free(m.deps[idx].name);
+            free(m.deps[idx].source);
+            for (int i = idx + 1; i < m.count; i++) m.deps[i - 1] = m.deps[i];
+            m.count--;
+        }
+        if (had_manifest && !pkg_save_manifest(&m)) {
+            fprintf(stderr, "Error: cannot write 'jts.json'\n");
+            pkg_manifest_free(&m);
+            return 1;
+        }
+        printf("Removed %s\n", name);
+        pkg_manifest_free(&m);
+        return 0;
+    }
+
+    if (strcmp(sub, "update") == 0) {
+        const char* only = start + 1 < argc ? argv[start + 1] : NULL;
+        PkgManifest m;
+        if (!pkg_load_manifest(&m)) {
+            fprintf(stderr, "Error: no 'jts.json' manifest found. Run 'jts pkg init' first.\n");
+            pkg_manifest_free(&m);
+            return 1;
+        }
+        if (m.count == 0) {
+            printf("No dependencies to update.\n");
+            pkg_manifest_free(&m);
+            return 0;
+        }
+        int failures = 0;
+        bool matched = false;
+        for (int i = 0; i < m.count; i++) {
+            if (only != NULL && strcmp(m.deps[i].name, only) != 0) continue;
+            matched = true;
+            char dest[512];
+            if (pkg_install_source(m.deps[i].name, m.deps[i].source, dest, sizeof(dest))) {
+                printf("Updated %s -> %s\n", m.deps[i].name, dest);
+            } else {
+                failures++;
+            }
+        }
+        if (only != NULL && !matched) {
+            fprintf(stderr, "Error: package '%s' is not a dependency in jts.json.\n", only);
+            failures++;
+        }
+        pkg_manifest_free(&m);
+        return failures == 0 ? 0 : 1;
+    }
+
+    fprintf(stderr, "Error: unknown pkg command '%s'\n", sub);
+    pkg_print_usage();
+    return 1;
+}
+
+#else
+static int jts_pkg_command(int argc, const char* argv[], int start) {
+    (void)argc; (void)argv; (void)start;
+    fprintf(stderr, "jts pkg is not available in the browser build.\n");
+    return 1;
+}
+#endif
+
 static int jts_init(void) {
     char cwd[1024];
     _getcwd(cwd, sizeof(cwd));
@@ -1806,7 +2459,7 @@ int main(int argc, const char* argv[]) {
         bool first_is_command_or_file = false;
         if (argc > 1) {
             const char* a1 = argv[1];
-            const char* commands[] = {"init", "new", "run", "build", "test", "fmt", "lint", "lsp", "profile",
+            const char* commands[] = {"init", "new", "run", "build", "test", "fmt", "lint", "lsp", "profile", "pkg",
                 "--help", "-h", "--version", "-v", "--update", "-u", "--debug", NULL};
             for (int c = 0; commands[c] != NULL; c++) {
                 if (strcmp(a1, commands[c]) == 0) first_is_command_or_file = true;
@@ -1904,6 +2557,9 @@ int main(int argc, const char* argv[]) {
                 }
             }
             return profile_run_file(profile_path, top_limit);
+        }
+        if (strcmp(argv[i], "pkg") == 0) {
+            return jts_pkg_command(argc, argv, i + 1);
         }
         if (strcmp(argv[i], "fmt") == 0) {
             if (i + 1 < argc) return jts_fmt_file(argv[++i]);
