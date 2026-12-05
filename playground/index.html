@@ -295,6 +295,11 @@ say("MSE: " + str(mse(pred, actual)))`
 
     window.JTS_stdin = function() {
       if (stdinIndex < stdinLines.length) return stdinLines[stdinIndex++];
+      if (typeof prompt === 'function') {
+        const v = prompt('Enter input:');
+        if (v === null) return null;
+        return v;
+      }
       return null;
     };
 
