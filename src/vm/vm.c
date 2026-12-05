@@ -174,6 +174,9 @@ void init_vm(void) {
         "profile_start", "profile_stop", "profile_reset", "profile_report",
         "next",
         "win", "btn", "lbl", "txt", "on", "show", "set_text", "get_text",
+        "chk", "is_checked", "set_checked", "slider", "slider_value", "set_slider",
+        "pbar", "set_progress", "combo", "combo_add", "combo_text", "combo_set", "combo_count",
+        "set_enabled", "set_visible", "on_change", "close_win",
         "http_body",
         NULL
     };
