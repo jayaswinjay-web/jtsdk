@@ -26,6 +26,7 @@
     <a href="#-architecture--vm-pipeline"><b>Architecture</b></a> •
     <a href="#-the-jts-ide-studio"><b>IDE Studio</b></a> •
     <a href="#-feature-showcase"><b>Code Showcase</b></a> •
+    <a href="#-documentation"><b>Documentation</b></a> •
     <a href="#-standard-library-reference"><b>Stdlib Reference</b></a> •
     <a href="#-roadmap-2026"><b>Roadmap</b></a>
   </p>
@@ -79,6 +80,50 @@ Run it instantly:
 ```bash
 jts hello.jts
 ```
+
+### 4. Software Development Kit (SDK)
+
+`jts` is a complete SDK for building real software — not just a runner. Every program can read its data from the user with `ask()`:
+
+```bash
+# Scaffold a new project (creates main.jts)
+jts init
+
+# Scaffold a new file from a starter template
+jts new calculator
+
+# Build & run
+jts run main.jts      # or: jts main.jts
+jts build main.jts    # compiles to main.jbc
+```
+
+Example — a palindrome checker where the *user* types the number (no hardcoded data):
+
+```jts
+num = ask("Enter a number: ")
+s = str(num)
+rev = ""
+i = len(s) - 1
+while i >= 0
+    rev = rev + s[i]
+    i = i - 1
+end
+if s == rev
+    say(num + " IS a palindrome!")
+else
+    say(num + " is NOT a palindrome.")
+end
+```
+
+More interactive examples (calculator, guessing game, temperature converter, averages) live in `examples/` and all read their data from the user.
+
+### 5. Online Playground (Cloudflare Pages, free)
+
+Run JTS GO directly in your browser - no install, no server compute.
+
+- **Local preview**: build WASM with `scripts/build-wasm.ps1` (Windows) or `sh scripts/build-wasm.sh` (POSIX with Emscripten), then serve `playground/`.
+- **Deploy free**: Cloudflare Pages static hosting. Use `wrangler pages deploy playground --project-name jts-playground`, or connect the repo in Cloudflare Dashboard. A GitHub Actions workflow is included at `.github/workflows/deploy-playground.yml`.
+- **Runtime**: browser-side WebAssembly; `ask()` reads from the playground stdin panel. Socket/GUI natives are unavailable in browser runtime.
 
 ---
 
@@ -221,6 +266,24 @@ say("Combined flags: " + str(flags))
 
 ---
 
+## 📚 Documentation
+
+| Guide | What it covers |
+| :--- | :--- |
+| [Getting Started](docs/getting-started.md) | Install, run, and build your first project |
+| [Language Specification](LANGUAGE_SPEC.md) | Complete syntax and semantics reference |
+| [Advanced Features](docs/advanced-features.md) | Generics, abstract classes, namespaces, visibility, finalizers, `defer`, operator overloading, typed containers, threads |
+| [Regex and List Algorithms](docs/regex-and-algorithms.md) | Regex syntax, replacement groups, `map_list` / `filter_list` / `sort_by` |
+| [Tooling Guide](docs/tooling.md) | Profiler, benchmark, package manager, LSP, formatter, linter, tests, standalone executables, FFI, WASM build |
+| [Windows GUI Widgets](docs/gui-widgets.md) | Checkboxes, sliders, progress bars, combo boxes, events |
+| [Built-in Functions](docs/builtins.md) | Every native function with signatures and examples |
+| [Tutorial Index](docs/tutorials.md) | The 12-lesson guided curriculum |
+| [Learning Guide](LEARNING_GUIDE.md) | Long-form language walkthrough |
+
+The same documentation is linked from the [website](https://jayaswinjay-web.github.io/jtsdk/) and [docs hub](https://jayaswinjay-web.github.io/jtsdk/docs.html).
+
+---
+
 ## 📖 Standard Library Reference
 
 | Module / Function | Description | Example Usage |
@@ -243,6 +306,14 @@ say("Combined flags: " + str(flags))
 | `http_start(srv)` | Start processing HTTP requests | `http_start(srv)` |
 | `read_file(path)` | Read text file contents into memory | `content = read_file("data.txt")` |
 | `write_file(path, data)` | Write text data to file | `write_file("log.txt", "OK")` |
+| `win(title, w, h)` | Create a native desktop window | `w = win("App", 400, 300)` |
+| `btn(parent, text, x, y, w, h)` | Create a push-button | `b = btn(w, "Click", 10, 10, 80, 30)` |
+| `lbl(parent, text, x, y, w, h)` | Create a label | `lbl(w, "Hello", 10, 50, 120, 24)` |
+| `txt(parent, text, x, y, w, h)` | Create a text input box | `t = txt(w, "", 10, 90, 200, 24)` |
+| `on(widget, fn)` | Wire a button to a function | `on(b, my_handler)` |
+| `show(window)` | Show window (blocking until close) | `show(w)` |
+| `set_text(widget, text)` | Update a widget's label | `set_text(lbl, "New text")` |
+| `get_text(widget)` | Read a widget's current text | `s = get_text(txt)` |
 
 ---
 
@@ -270,7 +341,7 @@ JTS GO ships with a comprehensive 12-stage curriculum located in `tutorials/` an
 - [x] **v0.9.3 Core Engine** — Bytecode VM, Tensors, HTTP Server, Sets, OOP.
 - [x] **Native Windows Studio IDE** — F5/F6 execution, AvalonEdit syntax engine, REPL.
 - [x] **Global Distribution** — `npm` package publishing & native C++ standalone installer.
-- [ ] **WASM Browser Playground** — In-browser JTS GO execution sandbox powered by WebAssembly.
+- [x] **WASM Browser Playground** — In-browser JTS GO execution sandbox powered by WebAssembly (`playground/`, build with `scripts/build-wasm.ps1` or `scripts/build-wasm.sh`, deploy free on Cloudflare Pages).
 - [ ] **AI Assistant Integration in Studio** — Intelligent inline code suggestions and automated error explanation.
 - [ ] **Cross-Platform Studio IDE** — macOS & Linux native IDE desktop distribution.
 - [ ] **Scroll Package Registry** — Centralized package registry for sharing user-created scrolls.

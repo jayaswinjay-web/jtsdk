@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JTS GO Documentation | SETHUPATHI TECHNOLOGIES LLP</title>
+  <meta name="description" content="Documentation for the JTS GO programming language: language guide, generics, regex, tooling, profiler, package manager, GUI widgets, and built-in functions.">
+  <link rel="icon" type="image/x-icon" href="assets/favicon.ico">
+  <link rel="icon" type="image/png" sizes="48x48" href="assets/logo-48.png">
+  <style>
+    :root {
+      --text: #1a1a1a;
+      --muted: #5f6368;
+      --line: #e2e2e2;
+      --bg: #f7f8fa;
+      --accent: #1a73e8;
+      --accent-dark: #1765cc;
+      --code-bg: #f6f8fa;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --mono: "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", Menlo, monospace;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { font-family: var(--font); background: #fff; color: var(--text); line-height: 1.65; -webkit-font-smoothing: antialiased; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code { font-family: var(--mono); background: var(--code-bg); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-size: 0.9em; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    .site-header { background: #fff; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 100; }
+    .header-inner { max-width: 1080px; margin: 0 auto; padding: 0 24px; height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .logo { font-weight: 800; font-size: 1.1rem; color: var(--text); letter-spacing: 0.02em; }
+    .logo:hover { text-decoration: none; }
+    nav { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+    nav a { color: var(--muted); font-size: 0.92rem; font-weight: 500; }
+    nav a:hover { color: var(--text); text-decoration: none; }
+    nav a.active { color: var(--accent); }
+
+    .hero { background: linear-gradient(180deg, var(--bg), #fff); border-bottom: 1px solid var(--line); padding: 64px 0 52px; }
+    .hero .kicker { color: var(--accent); font-weight: 700; font-size: 0.82rem; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px; }
+    .hero h1 { font-size: clamp(2rem, 4vw, 2.8rem); line-height: 1.15; letter-spacing: -0.02em; margin-bottom: 14px; }
+    .hero p { color: var(--muted); max-width: 720px; font-size: 1.05rem; }
+
+    .section { padding: 56px 0; }
+    .section.alt { background: var(--bg); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .section h2 { font-size: 1.6rem; margin-bottom: 8px; letter-spacing: -0.01em; }
+    .section .sub { color: var(--muted); margin-bottom: 28px; }
+
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .card { display: block; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 22px; color: var(--text); transition: border-color .15s, transform .15s, box-shadow .15s; }
+    .card:hover { text-decoration: none; border-color: #c9d7ee; transform: translateY(-2px); box-shadow: 0 8px 24px rgba(20,40,80,.06); }
+    .card .tag { display: inline-block; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); background: #eaf2fe; border-radius: 999px; padding: 3px 9px; margin-bottom: 12px; }
+    .card h3 { font-size: 1.05rem; margin-bottom: 8px; }
+    .card p { color: var(--muted); font-size: 0.92rem; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+    .chip { font-size: 0.82rem; font-weight: 600; color: #24314a; background: #eef3fb; border: 1px solid #d9e4f5; border-radius: 999px; padding: 5px 12px; }
+
+    .doc-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 24px; margin-top: 8px; }
+    .doc-list a { display: flex; align-items: baseline; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); color: var(--text); font-weight: 500; }
+    .doc-list a:hover { color: var(--accent); text-decoration: none; }
+    .doc-list a span { color: var(--muted); font-weight: 400; font-size: 0.9rem; }
+
+    .callout { margin-top: 28px; background: #eaf2fe; border: 1px solid #cfe0fb; border-radius: 12px; padding: 18px 20px; color: #1b3a63; font-size: 0.95rem; }
+    .callout a { font-weight: 700; }
+
+    .site-footer { background: #0f1724; color: #c8d0dc; padding: 40px 0 26px; }
+    .footer-inner { max-width: 1080px; margin: 0 auto; padding: 0 24px; display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 32px; }
+    .site-footer a { color: #c8d0dc; }
+    .site-footer a:hover { color: #fff; }
+    .site-footer h4 { color: #fff; font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 12px; }
+    .site-footer p { color: #9aa6b8; font-size: 0.9rem; }
+    .footer-col { display: flex; flex-direction: column; gap: 8px; font-size: 0.92rem; }
+    .footer-bottom { max-width: 1080px; margin: 32px auto 0; padding: 18px 24px 0; border-top: 1px solid #24314a; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: #8492a6; font-size: 0.85rem; }
+
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: repeat(2, 1fr); }
+      .footer-inner { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 640px) {
+      nav { display: none; }
+      .grid, .doc-list, .footer-inner { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="./" class="logo">JTS GO</a>
+      <nav>
+        <a href="./">Home</a>
+        <a href="./#features">Features</a>
+        <a href="playground/">Playground</a>
+        <a href="docs.html" class="active">Docs</a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="container">
+      <div class="kicker">Documentation</div>
+      <h1>Everything you need to build with JTS GO.</h1>
+      <p>Language guides, the complete built-in reference, tooling manuals, and deep dives into the features added in 2026 — generics, abstract classes, namespaces, operator overloading, typed containers, threads, the profiler, the package manager, and the language server.</p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <h2>Start here</h2>
+      <p class="sub">New to JTS GO? Read these in order.</p>
+      <div class="grid">
+        <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/getting-started.md" target="_blank" rel="noopener">
+          <span class="tag">Guide</span>
+          <h3>Getting Started</h3>
+          <p>Install the runtime, create a project, run your first program, and build bytecode or a standalone executable.</p>
+        </a>
+        <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/LANGUAGE_SPEC.md" target="_blank" rel="noopener">
+          <span class="tag">Reference</span>
+          <h3>Language Specification</h3>
+          <p>Lexical structure, types, operators, control flow, functions, collections, OOP, errors, and built-ins.</p>
+        </a>
+        <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/tutorials.md" target="_blank" rel="noopener">
+          <span class="tag">Learn</span>
+          <h3>Tutorials</h3>
+          <p>Twelve hands-on lessons from <code>say("Hello")</code> through classes, files, errors, ML, and web services.</p>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section alt">
+    <div class="container">
+      <h2>New in 2026</h2>
+      <p class="sub">The features covered by the new documentation set.</p>
+      <div class="grid">
+        <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/advanced-features.md" target="_blank" rel="noopener">
+          <span class="tag">Language</span>
+          <h3>Advanced Features</h3>
+          <p>Generic functions with runtime type parameters, abstract classes, virtual/override, namespaces, visibility, finalizers, <code>defer</code>, operator overloading, typed containers, and threads.</p>
+        </a>
+        <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/regex-and-algorithms.md" target="_blank" rel="noopener">
+          <span class="tag">Standard library</span>
+          <h3>Regex &amp; List Algorithms</h3>
+          <p>Text-first regex functions, capture-group replacement, Unicode matching, <code>map_list</code>, <code>filter_list</code>, <code>reduce_list</code>, <code>sort_by</code>, and predicates.</p>
+        </a>
+        <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/tooling.md" target="_blank" rel="noopener">
+          <span class="tag">Toolchain</span>
+          <h3>Tooling Guide</h3>
+          <p>The profiler and <code>jts bench</code>, the scroll package manager, the language server, formatter, linter, test runner, standalone executables, and native FFI.</p>
+        </a>
+        <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/gui-widgets.md" target="_blank" rel="noopener">
+          <span class="tag">Desktop</span>
+          <h3>Windows GUI Widgets</h3>
+          <p>Checkboxes, sliders, progress bars, combo boxes, enable/visible state, change events, and window lifecycle.</p>
+        </a>
+        <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/builtins.md" target="_blank" rel="noopener">
+          <span class="tag">Reference</span>
+          <h3>Built-in Functions</h3>
+          <p>Every native function: strings, lists, dicts, sets, JSON, files, time, HTTP, GUI, regex, typed containers, threads, and the profiler.</p>
+        </a>
+        <a class="card" href="playground/" target="_blank" rel="noopener">
+          <span class="tag">Try it</span>
+          <h3>Online Playground</h3>
+          <p>Run JTS GO entirely in your browser through WebAssembly. No install, no server, input inline in the terminal.</p>
+        </a>
+      </div>
+      <div class="chips" aria-label="Feature list">
+        <span class="chip">Generics</span>
+        <span class="chip">Abstract classes</span>
+        <span class="chip">Namespaces</span>
+        <span class="chip">Operator overloading</span>
+        <span class="chip">Typed containers</span>
+        <span class="chip">Threads &amp; atomics</span>
+        <span class="chip">Profiler</span>
+        <span class="chip">jts bench</span>
+        <span class="chip">Package manager</span>
+        <span class="chip">Language server</span>
+        <span class="chip">defer / finalizers</span>
+        <span class="chip">C FFI</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <h2>All documents</h2>
+      <p class="sub">Browse the full documentation set on GitHub.</p>
+      <div class="doc-list">
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/getting-started.md" target="_blank" rel="noopener">Getting Started <span>install · first program · build</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/syntax.md" target="_blank" rel="noopener">Syntax <span>statements · blocks · comments</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/types.md" target="_blank" rel="noopener">Types <span>numbers · strings · collections</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/control-flow.md" target="_blank" rel="noopener">Control Flow <span>if · loops · break/continue</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/functions.md" target="_blank" rel="noopener">Functions <span>parameters · closures · lambdas</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/advanced-features.md" target="_blank" rel="noopener">Advanced Features <span>generics · OOP · threads</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/regex-and-algorithms.md" target="_blank" rel="noopener">Regex &amp; Algorithms <span>patterns · higher-order lists</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/tooling.md" target="_blank" rel="noopener">Tooling <span>profile · bench · pkg · lsp</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/gui-widgets.md" target="_blank" rel="noopener">GUI Widgets <span>windows · controls · events</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/builtins.md" target="_blank" rel="noopener">Built-in Functions <span>complete native reference</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/LANGUAGE_SPEC.md" target="_blank" rel="noopener">Language Specification <span>formal semantics</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/vs-cpp-gap-analysis.md" target="_blank" rel="noopener">C++ Gap Analysis <span>capability comparison</span></a>
+      </div>
+      <div class="callout">
+        Want the runtime in your browser? Open the <a href="playground/">JTS GO Playground</a>. It runs the same compiler and VM through WebAssembly, including generics, the profiler, typed containers, regex, and interactive input.
+      </div>
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div>
+        <div class="logo" style="color:#fff;margin-bottom:10px;">JTS GO</div>
+        <p>A modern programming language with a bytecode virtual machine. Designed for clarity, built for speed. Made by SETHUPATHI TECHNOLOGIES LLP.</p>
+      </div>
+      <div class="footer-col">
+        <h4>Documentation</h4>
+        <a href="docs.html">Docs Home</a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/tree/main/docs" target="_blank" rel="noopener">Docs on GitHub</a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/LANGUAGE_SPEC.md" target="_blank" rel="noopener">Language Spec</a>
+      </div>
+      <div class="footer-col">
+        <h4>Project</h4>
+        <a href="playground/">Playground</a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/releases" target="_blank" rel="noopener">Releases</a>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>&copy; 2026 JTS GO. SETHUPATHI TECHNOLOGIES LLP.</span>
+      <span><a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener">jayaswinjay-web/jtsdk</a> · v0.9.3-beta</span>
+    </div>
+  </footer>
+
+</body>
+</html>

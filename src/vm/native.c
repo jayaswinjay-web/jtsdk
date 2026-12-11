@@ -121,6 +121,108 @@ static ObjString* value_to_display_string(Value value) {
     return copy_string("<?>", 4);
 }
 
+/* Growable buffer + recursive formatter used by str() for containers. */
+typedef struct {
+    char* data;
+    int len;
+    int cap;
+} JtsStrBuilder;
+
+static void jts_sb_init(JtsStrBuilder* sb) {
+    sb->cap = 64;
+    sb->len = 0;
+    sb->data = ALLOCATE(char, sb->cap);
+}
+
+static void jts_sb_free(JtsStrBuilder* sb) {
+    FREE_ARRAY(char, sb->data, sb->cap);
+    sb->data = NULL;
+    sb->len = 0;
+    sb->cap = 0;
+}
+
+static void jts_sb_reserve(JtsStrBuilder* sb, int extra) {
+    if (sb->len + extra <= sb->cap) return;
+    int old_cap = sb->cap;
+    while (sb->len + extra > sb->cap) sb->cap *= 2;
+    sb->data = GROW_ARRAY(char, sb->data, old_cap, sb->cap);
+}
+
+static void jts_sb_putn(JtsStrBuilder* sb, const char* s, int n) {
+    jts_sb_reserve(sb, n);
+    memcpy(sb->data + sb->len, s, (size_t)n);
+    sb->len += n;
+}
+
+static void jts_sb_puts(JtsStrBuilder* sb, const char* s) {
+    jts_sb_putn(sb, s, (int)strlen(s));
+}
+
+static void jts_sb_putc(JtsStrBuilder* sb, char c) {
+    jts_sb_reserve(sb, 1);
+    sb->data[sb->len++] = c;
+}
+
+static void jts_str_value_into(JtsStrBuilder* sb, Value value, int depth) {
+    if (depth > 32) { jts_sb_puts(sb, "..."); return; }
+    if (IS_STRING(value)) {
+        jts_sb_putc(sb, '"');
+        jts_sb_putn(sb, AS_STRING(value)->chars, AS_STRING(value)->length);
+        jts_sb_putc(sb, '"');
+    } else if (IS_INT(value)) {
+        char num[32];
+        int n = snprintf(num, sizeof(num), "%lld", (long long)AS_INT(value));
+        jts_sb_putn(sb, num, n);
+    } else if (IS_NUMBER(value)) {
+        Value str = number_to_string(AS_NUMBER(value));
+        jts_sb_putn(sb, AS_STRING(str)->chars, AS_STRING(str)->length);
+    } else if (IS_BOOL(value)) {
+        jts_sb_puts(sb, AS_BOOL(value) ? "true" : "false");
+    } else if (IS_VOID(value)) {
+        jts_sb_puts(sb, "void");
+    } else if (IS_LIST(value)) {
+        ObjList* list = AS_LIST(value);
+        jts_sb_putc(sb, '[');
+        for (int i = 0; i < list->count; i++) {
+            if (i > 0) jts_sb_puts(sb, ", ");
+            jts_str_value_into(sb, list->values[i], depth + 1);
+        }
+        jts_sb_putc(sb, ']');
+    } else if (IS_DICT(value)) {
+        ObjDict* dict = AS_DICT(value);
+        jts_sb_putc(sb, '{');
+        bool first = true;
+        for (int i = 0; i < dict->entries.capacity; i++) {
+            ObjString* key = dict->entries.entries[i].key;
+            if (key == NULL) continue;
+            if (key->length == 3 && memcmp(key->chars, "\x1fns", 3) == 0) continue;
+            if (!first) jts_sb_puts(sb, ", ");
+            first = false;
+            jts_str_value_into(sb, OBJ_VAL(key), depth + 1);
+            jts_sb_puts(sb, ": ");
+            jts_str_value_into(sb, dict->entries.entries[i].value, depth + 1);
+        }
+        jts_sb_putc(sb, '}');
+    } else if (IS_SET(value)) {
+        ObjSet* set = AS_SET(value);
+        jts_sb_putc(sb, '{');
+        for (int i = 0; i < set->count; i++) {
+            if (i > 0) jts_sb_puts(sb, ", ");
+            jts_str_value_into(sb, set->values[i], depth + 1);
+        }
+        jts_sb_putc(sb, '}');
+    } else if (IS_INSTANCE(value)) {
+        Value svalue;
+        if (jts_instance_string_value(value, &svalue) && IS_STRING(svalue)) {
+            jts_sb_putn(sb, AS_STRING(svalue)->chars, AS_STRING(svalue)->length);
+        } else {
+            jts_sb_puts(sb, "<instance>");
+        }
+    } else {
+        jts_sb_putc(sb, '?');
+    }
+}
+
 static bool native_print(int arg_count, Value* args, Value* result) {
     for (int i = 0; i < arg_count; i++) {
         if (i > 0) printf(" ");
@@ -416,43 +518,12 @@ static bool native_string(int arg_count, Value* args, Value* result) {
         *result = OBJ_VAL(copy_string(buf, pos));
         return true;
     }
-    if (IS_LIST(args[0])) {
-        ObjList* list = AS_LIST(args[0]);
-        char buf[1024];
-        int pos = 0;
-        buf[pos++] = '[';
-        for (int i = 0; i < list->count && pos < 1020; i++) {
-            if (i > 0) { buf[pos++] = ','; buf[pos++] = ' '; }
-            if (IS_STRING(list->values[i])) {
-                ObjString* s = AS_STRING(list->values[i]);
-                buf[pos++] = '"';
-                int copy_len = s->length;
-                if (pos + copy_len + 1 > 1020) copy_len = 1020 - pos - 1;
-                memcpy(buf + pos, s->chars, copy_len);
-                pos += copy_len;
-                buf[pos++] = '"';
-            } else if (IS_NUMERIC(list->values[i])) {
-                Value v = NUMBER_VAL(AS_NUMERIC(list->values[i]));
-                ObjString* s = AS_STRING(number_to_string(AS_NUMERIC(v)));
-                int copy_len = s->length;
-                if (pos + copy_len > 1020) copy_len = 1020 - pos;
-                memcpy(buf + pos, s->chars, copy_len);
-                pos += copy_len;
-            } else if (IS_BOOL(list->values[i])) {
-                if (AS_BOOL(list->values[i])) {
-                    memcpy(buf + pos, "true", 4); pos += 4;
-                } else {
-                    memcpy(buf + pos, "false", 5); pos += 5;
-                }
-            } else if (IS_VOID(list->values[i])) {
-                memcpy(buf + pos, "void", 3); pos += 3;
-            } else {
-                buf[pos++] = '?';
-            }
-        }
-        buf[pos++] = ']';
-        buf[pos] = '\0';
-        *result = OBJ_VAL(copy_string(buf, pos));
+    if (IS_LIST(args[0]) || IS_DICT(args[0]) || IS_SET(args[0])) {
+        JtsStrBuilder sb;
+        jts_sb_init(&sb);
+        jts_str_value_into(&sb, args[0], 0);
+        *result = OBJ_VAL(copy_string(sb.data, sb.len));
+        jts_sb_free(&sb);
         return true;
     }
     fprintf(stderr, "JTS GO: str() unsupported type\n");
@@ -2578,12 +2649,21 @@ static bool native_center(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_join(int arg_count, Value* args, Value* result) {
-    if (arg_count != 2 || !IS_STRING(args[0]) || !IS_LIST(args[1])) {
-        fprintf(stderr, "JTS GO: join() expects (separator, list)\n");
+    /* Accept both join(separator, list) and join(list, separator) so the
+       method form "-".join(xs) and the Python-style join(xs, "-") work. */
+    Value sep_val = arg_count == 2 ? args[0] : VOID_VAL;
+    Value list_val = arg_count == 2 ? args[1] : VOID_VAL;
+    if (IS_LIST(sep_val) && IS_STRING(list_val)) {
+        Value tmp = sep_val;
+        sep_val = list_val;
+        list_val = tmp;
+    }
+    if (arg_count != 2 || !IS_STRING(sep_val) || !IS_LIST(list_val)) {
+        fprintf(stderr, "JTS GO: join() expects (separator, list) or (list, separator)\n");
         return false;
     }
-    ObjString* sep = AS_STRING(args[0]);
-    ObjList* list = AS_LIST(args[1]);
+    ObjString* sep = AS_STRING(sep_val);
+    ObjList* list = AS_LIST(list_val);
     int total = 0;
     for (int i = 0; i < list->count; i++) {
         if (!IS_STRING(list->values[i])) {
@@ -4921,10 +5001,10 @@ static bool jts_regex_step_error(const char* fname) {
 }
 
 static bool native_regex_search(int arg_count, Value* args, Value* result) {
-    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_search() expects (pattern, text[, flags])\n"); return false; }
+    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_search() expects (text, pattern[, flags])\n"); return false; }
     RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
     Value flags = arg_count == 3 ? args[2] : VOID_VAL;
-    if (!jts_regex_begin("regex_search", args[0], args[1], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    if (!jts_regex_begin("regex_search", args[1], args[0], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
     int caps[34]; int ms, me; bool overflow;
     bool found = jts_regex_search(&prog, text_cps, text_len, 0, false, caps, &ms, &me, &overflow);
     jts_regex_cleanup(&prog, text_cps);
@@ -4934,10 +5014,10 @@ static bool native_regex_search(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_regex_match(int arg_count, Value* args, Value* result) {
-    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_match() expects (pattern, text[, flags])\n"); return false; }
+    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_match() expects (text, pattern[, flags])\n"); return false; }
     RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
     Value flags = arg_count == 3 ? args[2] : VOID_VAL;
-    if (!jts_regex_begin("regex_match", args[0], args[1], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    if (!jts_regex_begin("regex_match", args[1], args[0], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
     int caps[34]; int ms, me; bool overflow;
     bool found = jts_regex_search(&prog, text_cps, text_len, 0, true, caps, &ms, &me, &overflow);
     jts_regex_cleanup(&prog, text_cps);
@@ -4947,10 +5027,10 @@ static bool native_regex_match(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_regex_find(int arg_count, Value* args, Value* result) {
-    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_find() expects (pattern, text[, flags])\n"); return false; }
+    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_find() expects (text, pattern[, flags])\n"); return false; }
     RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
     Value flags = arg_count == 3 ? args[2] : VOID_VAL;
-    if (!jts_regex_begin("regex_find", args[0], args[1], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    if (!jts_regex_begin("regex_find", args[1], args[0], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
     int caps[34]; int ms, me; bool overflow;
     bool found = jts_regex_search(&prog, text_cps, text_len, 0, false, caps, &ms, &me, &overflow);
     if (overflow) { jts_regex_cleanup(&prog, text_cps); return jts_regex_step_error("regex_find"); }
@@ -4960,10 +5040,10 @@ static bool native_regex_find(int arg_count, Value* args, Value* result) {
 }
 
 static bool native_regex_find_all(int arg_count, Value* args, Value* result) {
-    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_find_all() expects (pattern, text[, flags])\n"); return false; }
+    if (arg_count < 2 || arg_count > 3) { fprintf(stderr, "JTS GO: regex_find_all() expects (text, pattern[, flags])\n"); return false; }
     RxProg prog; int32_t* text_cps; int text_len; const char* text_chars; int text_bytes;
     Value flags = arg_count == 3 ? args[2] : VOID_VAL;
-    if (!jts_regex_begin("regex_find_all", args[0], args[1], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
+    if (!jts_regex_begin("regex_find_all", args[1], args[0], flags, &prog, &text_cps, &text_len, &text_chars, &text_bytes)) return false;
     ObjList* list = new_list();
     int pos = 0;
     while (pos <= text_len) {
@@ -5046,6 +5126,8 @@ static bool native_regex_replace(int arg_count, Value* args, Value* result) {
         }
     }
     jts_regex_cleanup(&prog, text_cps);
+    if (out_len + 1 > cap) { cap = out_len + 1; out = (char*)realloc(out, cap); }
+    out[out_len] = '\0';
     *result = OBJ_VAL(take_string(out, (int)out_len));
     return true;
 }

@@ -51,7 +51,7 @@ say(name + " is " + age + " years old")
 
 ## ask()
 
-Reads a line of text from the user's keyboard. Returns the input as a string.
+Reads a line from the user's keyboard and **auto-parses it** into the right type.
 
 ### Syntax
 
@@ -59,7 +59,19 @@ Reads a line of text from the user's keyboard. Returns the input as a string.
 ask(PROMPT)
 ```
 
-- `PROMPT` is a string displayed to the user before waiting for input.
+- `PROMPT` is a string displayed to the user before waiting for input. It is optional.
+
+### Auto-Parsing
+
+| User enters | `ask()` returns |
+|-------------|-----------------|
+| `true` | boolean `true` |
+| `false` | boolean `false` |
+| `void` | `void` |
+| `42`, `3.14`, `-7` | number |
+| `hello`, `123abc` | string |
+
+Use `str()` to force any answer back to a string, or `number()` to convert a string.
 
 ### Examples
 
@@ -75,9 +87,9 @@ Hello, Alice!
 ```
 
 ```jts
-# Reading a number (comes of as a string)
-age_str = ask("How old are you? ")
-say("You said you are " + age_str + " years old")
+# Reading a number (numeric input is parsed automatically)
+age = ask("How old are you? ")
+say("You said you are " + str(age) + " years old")
 ```
 
 ```jts
@@ -89,16 +101,132 @@ say("Full name: " + first + " " + last)
 
 ### Note
 
-`ask()` always returns a string. If you need a number, use it in a numeric expression:
+`ask()` parses the line: `true`, `false`, and `void` become those values, and
+numeric text becomes a number. Anything else is returned as a string. Use
+`type()` to inspect the result, `str()` to force a string, or `number()` to
+convert explicitly.
 
 ```jts
-age_str = ask("Enter age: ")
-# Use the string of a numeric context to convert
-age = age_str + 0    # This keeps it as a string of JTS GO
-say(type(age))      # string
+age = ask("Enter age: ")   # entering 36 gives a number
+say(type(age))             # int
 ```
 
-In JTS GO, input is always a string. Use `type()` to inspect it and work with it as needed.
+## GUI builtins (Windows desktop)
+
+These functions create native desktop windows and wire button callbacks. They block
+until the window closes, so place any post-show logic after `show()`.
+
+### win()
+
+```
+win(TITLE, WIDTH, HEIGHT) -> window_handle
+```
+
+Creates a top-level window and returns a numeric handle used as the parent for
+widgets.
+
+### lbl()
+
+```
+lbl(PARENT, TEXT, X, Y, W, H) -> widget_handle
+```
+
+Creates a static text label inside the given parent window.
+
+### txt()
+
+```
+txt(PARENT, TEXT, X, Y, W, H) -> widget_handle
+```
+
+Creates a single-line text entry. The initial `TEXT` can be `""`.
+
+### btn()
+
+```
+btn(PARENT, TEXT, X, Y, W, H) -> widget_handle
+```
+
+Creates a push-button.
+
+### on()
+
+```
+on(WIDGET, CALLBACK)
+```
+
+Registers `CALLBACK` (a function defined with `func`) to run when the button is
+clicked. The callback receives no arguments and runs in the same thread as the
+window message loop — use `+=` (not plain `=`) to modify any top-level numeric
+state from inside a callback.
+
+### set_text() / get_text()
+
+```
+set_text(WIDGET, TEXT)
+get_text(WIDGET) -> STRING
+```
+
+Update or read the current text of a widget. Use `set_text` to update labels or
+buttons after the window is shown.
+
+### show()
+
+```
+show(WINDOW)
+```
+
+Displays the window and enters a blocking message loop. The loop exits when the
+window is closed. Any code after `show()` runs after the window closes.
+
+### Extended widgets
+
+```
+chk(PARENT, TEXT, X, Y, W, H[, CHECKED]) -> widget_handle
+slider(PARENT, X, Y, W, H, MIN, MAX)     -> widget_handle
+pbar(PARENT, X, Y, W, H)                 -> widget_handle   # 0..100
+combo(PARENT, X, Y, W, H)                -> widget_handle
+```
+
+```jts
+is_checked(WIDGET) -> BOOL
+set_checked(WIDGET, BOOL)
+slider_value(WIDGET) -> NUMBER
+set_slider(WIDGET, NUMBER)
+set_progress(WIDGET, 0..100)
+combo_add(WIDGET, TEXT)
+combo_text(WIDGET) -> STRING
+combo_set(WIDGET, INDEX)
+combo_count(WIDGET) -> NUMBER
+set_enabled(WIDGET, BOOL)
+set_visible(WIDGET, BOOL)
+close_win(WINDOW)
+```
+
+`on_change(WIDGET, CALLBACK)` registers a change handler for checkboxes,
+sliders, combo boxes, and text controls. Callbacks take no arguments; read the
+current value with the matching getter. See the
+[GUI widget guide](gui-widgets.md) for complete examples.
+
+### Example
+
+```jts
+w = win("Counter", 300, 200)
+lbl_out = lbl(w, "Count: 0", 20, 20, 150, 24)
+btn_inc = btn(w, "Add", 20, 60, 80, 36)
+
+counter = 0
+
+func increment()
+    counter += 1
+    set_text(lbl_out, "Count: " + str(counter))
+end
+
+on(btn_inc, increment)
+show(w)
+```
+
+---
 
 ## len()
 
@@ -414,4 +542,128 @@ say(s.ljust(5))     # hi
 ```jts
 s = "hi"
 say(s.rjust(5))     # hi
+```
+
+### join(separator, list)
+```jts
+say(join("-", ["a", "b", "c"]))      # a-b-c
+say(join(["a", "b"], "|"))           # a|b
+say("-".join(["a", "b", "c"]))       # a-b-c
+```
+
+Joins a list of **strings** with a string separator. Both argument orders are
+accepted; the method form `"sep".join(items)` works too. Elements must already
+be strings — convert numbers first with a lambda such as
+`map_list(xs, func(x) return str(x) end)`, otherwise a catchable error is
+raised. `map_list` expects a JTS function/closure, not a native built-in.
+
+---
+
+## New built-in families (2026)
+
+The following families were added in the 2026 release. See the linked guides for
+details and examples.
+
+### Regex — [full reference](regex-and-algorithms.md)
+
+All regex functions take the **text first**, then the pattern:
+
+```
+regex_match(TEXT, PATTERN[, FLAGS])   -> BOOL    # whole-text match
+regex_search(TEXT, PATTERN[, FLAGS])  -> BOOL    # substring match
+regex_find(TEXT, PATTERN[, FLAGS])    -> STRING  # first match or void
+regex_find_all(TEXT, PATTERN[, FLAGS])-> LIST
+regex_replace(TEXT, PATTERN, REPLACEMENT[, FLAGS]) -> STRING
+regex_split(TEXT, PATTERN[, FLAGS])   -> LIST
+```
+
+`FLAGS` may contain `"i"` for case-insensitive matching. Replacement strings
+support `$0` … `$9` group references.
+
+### List algorithms — [full reference](regex-and-algorithms.md)
+
+```
+map_list(LIST, FN)             -> LIST
+filter_list(LIST, FN)          -> LIST
+reduce_list(LIST, FN, INITIAL) -> VALUE
+sort_by(LIST, KEY_FN)          -> LIST
+min_by(LIST, KEY_FN)           -> VALUE
+max_by(LIST, KEY_FN)           -> VALUE
+find_index(LIST, FN)           -> NUMBER   # -1 when not found
+any_match(LIST, FN)            -> BOOL
+all_match(LIST, FN)            -> BOOL
+```
+
+### Typed containers — [full reference](advanced-features.md#8-typed-containers)
+
+```
+typed_list(TYPE)               -> typed list
+typed_append(LIST, VALUE)
+typed_get(LIST, INDEX)         -> VALUE
+typed_len(LIST)                -> NUMBER
+typed_list_set(LIST, INDEX, VALUE)
+
+typed_dict(TYPE)               -> typed dict
+typed_dict_set(DICT, KEY, VALUE)
+typed_dict_get(DICT, KEY)      -> VALUE
+
+typed_set(TYPE)                -> typed set
+typed_set_add(SET, VALUE)
+typed_set_contains(SET, VALUE) -> BOOL
+```
+
+`TYPE` is one of `"int"`, `"number"`, `"string"`, `"bool"`, `"any"`.
+
+### Threads and atomics — [full reference](advanced-features.md#9-threads-and-atomics)
+
+```
+atomic_new(VALUE) -> CELL       atomic_get(CELL) -> NUMBER
+atomic_set(CELL, VALUE)         atomic_add(CELL, DELTA)
+atomic_inc(CELL)                atomic_dec(CELL)
+
+thread_spawn(FN[, ARGS...]) -> ID
+thread_join(ID) -> VALUE
+thread_yield()
+```
+
+### Profiler — [full reference](tooling.md#profiler)
+
+```
+profile_start()              profile_stop()
+profile_reset()              profile_report([TOP_N]) -> STRING
+```
+
+### Error objects
+
+```
+error_new(TYPE, MESSAGE) -> ERROR
+error_type(ERROR)        -> STRING
+error_message(ERROR)     -> STRING
+```
+
+Errors created with `error_new` can be thrown and inspected in a `catch` block.
+
+### Filesystem and time
+
+```
+read_file(PATH)             write_file(PATH, TEXT)
+file_exists(PATH)           file_size(PATH)
+path_exists(PATH)           is_dir(PATH)
+list_dir(PATH)              make_dir(PATH)
+remove_path(PATH)           cwd()
+time_ms()                   clock_ms()
+now()                       sleep(SECONDS)
+strftime([FORMAT])          env(NAME)
+```
+
+### Misc
+
+```
+type_params(FN)             -> LIST of generic parameter names
+http_request(URL[, BODY])   -> [STATUS, BODY]   # HTTPS via system curl / XHR
+ffi_load(PATH)              -> LIB_ID           # native builds only
+ffi_func(LIB_ID, NAME)      -> FN_ID
+ffi_call_i(FN_ID[, A1..A4]) -> INT
+ffi_call_s(FN_ID[, A1..A4]) -> STRING
+ffi_free(LIB_ID)
 ```

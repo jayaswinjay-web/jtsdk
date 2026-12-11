@@ -641,6 +641,7 @@ static bool parse_type_name(Compiler* compiler, Token* out) {
         case TOKEN_MATRIX:
         case TOKEN_FUNC:
         case TOKEN_SET:
+        case TOKEN_TO_NUM:
             advance(compiler);
             *out = compiler->previous;
             return true;
@@ -1758,6 +1759,7 @@ static void unary(Compiler* compiler, bool can_assign) {
 
     switch (operator_type) {
         case TOKEN_MINUS: emit_byte(compiler, OP_NEGATE); break;
+        case TOKEN_BANG:
         case TOKEN_NOT:   emit_byte(compiler, OP_NOT); break;
         case TOKEN_TILDE: emit_byte(compiler, OP_BIT_NOT); break;
         default: return;
