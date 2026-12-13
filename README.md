@@ -343,7 +343,7 @@ JTS GO ships with a comprehensive 12-stage curriculum located in `tutorials/` an
 - [x] **Native Windows Studio IDE** — F5/F6 execution, AvalonEdit syntax engine, REPL.
 - [x] **Global Distribution** — `npm` package publishing & native C++ standalone installer.
 - [x] **WASM Browser Playground** — In-browser JTS GO execution sandbox powered by WebAssembly (`playground/`, build with `scripts/build-wasm.ps1` or `scripts/build-wasm.sh`, deploy free on Cloudflare Pages).
-- [ ] **AI Assistant Integration in Studio** — Intelligent inline code suggestions and automated error explanation.
+- [x] **AI Assistant Integration in Studio** — Local Ollama/LM Studio coding agent with edit blocks, compile feedback and model rotation. No sign-in or API key.
 - [ ] **Cross-Platform Studio IDE** — macOS & Linux native IDE desktop distribution.
 - [ ] **Scroll Package Registry** — Centralized package registry for sharing user-created scrolls.
 
