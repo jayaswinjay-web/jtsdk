@@ -34,9 +34,16 @@ jobs:
       - name: Guard optional __wasm_call_ctors export
         run: sed -i 's/wasmExports\["__wasm_call_ctors"\]();/if(wasmExports["__wasm_call_ctors"])wasmExports["__wasm_call_ctors"]();/' playground/jts.js
 
+      - name: Stage private staging build with auth middleware
+        run: |
+          rm -rf dist-staging
+          mkdir -p dist-staging/functions
+          cp -R playground/. dist-staging/
+          cp scripts/staging-functions/_middleware.js dist-staging/functions/_middleware.js
+
       - name: Deploy to Cloudflare Pages (staging)
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy playground --project-name=jts-playground-staging
+          command: pages deploy dist-staging --project-name=jts-playground-staging

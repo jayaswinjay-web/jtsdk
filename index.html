@@ -551,7 +551,6 @@
         <p>JTS GO is a bytecode-compiled language with one installer, zero configuration, and an IDE built in. From <code>say("Hello")</code> to ML models and web servers. No <code>pip</code> and no <code>PATH</code> setup.</p>
         <div class="hero-links">
           <a href="https://jts-playground.pages.dev/" class="btn">Try Online Compiler</a>
-          <a href="https://jts-playground-staging.pages.dev/" class="link">Staging compiler</a>
           <a href="#install" class="link">Get Started</a>
           <a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener" class="link">View on GitHub</a>
         </div>
@@ -620,6 +619,42 @@ end</pre>
         <div class="feature-cell">
           <h3>VS Code Debugger</h3>
           <p>Breakpoints, step in/out/over, and variable inspection inside VS Code.</p>
+        </div>
+        <div class="feature-cell">
+          <h3>Generics &amp; Abstract Classes</h3>
+          <p>Generic functions bind type parameters at call time. Abstract classes and methods are checked when a class is defined.</p>
+        </div>
+        <div class="feature-cell">
+          <h3>Namespaces &amp; Visibility</h3>
+          <p><code>namespace</code> groups functions. <code>public</code>, <code>protected</code> and <code>private</code> control method access, and <code>_name</code> fields stay private.</p>
+        </div>
+        <div class="feature-cell">
+          <h3>Operator Overloading</h3>
+          <p>Classes can define <code>_add</code>, <code>_eq</code>, <code>_lt</code> and other methods so operators work on instances.</p>
+        </div>
+        <div class="feature-cell">
+          <h3>Typed Containers</h3>
+          <p><code>typed_list</code>, <code>typed_dict</code> and <code>typed_set</code> check every inserted value. Bad values raise catchable errors.</p>
+        </div>
+        <div class="feature-cell">
+          <h3>Regex &amp; List Algorithms</h3>
+          <p>Text-first regex functions with capture groups, plus <code>map_list</code>, <code>filter_list</code>, <code>reduce_list</code> and <code>sort_by</code>.</p>
+        </div>
+        <div class="feature-cell">
+          <h3>Threads &amp; Atomics</h3>
+          <p>Native builds use real OS threads with atomic counters. The browser runs the same code synchronously.</p>
+        </div>
+        <div class="feature-cell">
+          <h3>Profiler &amp; Benchmark</h3>
+          <p><code>jts profile</code> reports calls and instructions per function. <code>jts bench</code> repeats a script and reports timings.</p>
+        </div>
+        <div class="feature-cell">
+          <h3>Packages &amp; Language Server</h3>
+          <p><code>jts pkg</code> installs scrolls. <code>jts lsp</code> serves diagnostics, completion and hover over JSON-RPC.</p>
+        </div>
+        <div class="feature-cell">
+          <h3>Windows GUI Widgets</h3>
+          <p>Buttons, labels, text boxes, checkboxes, sliders, progress bars and combo boxes with change callbacks.</p>
         </div>
       </div>
     </div>
@@ -802,23 +837,42 @@ say(math.log2(8))    # 3</pre>
       <h2 class="section-title">From source to execution</h2>
       <p class="section-subtitle">From source to bytecode to execution, all in your terminal.</p>
       <div class="toolchain-grid">
-        <div class="tool-cell">
-          <code>jts</code>
-          <p>Compile and run a <code>.jts</code> file in one step</p>
+        <div class="tool-cell"><code>jts</code><p>Compile and run a <code>.jts</code> file</p></div>
+        <div class="tool-cell"><code>jtsc</code><p>Compile source to <code>.jbc</code> bytecode</p></div>
+        <div class="tool-cell"><code>jtsvm</code><p>Execute compiled bytecode directly</p></div>
+        <div class="tool-cell"><code>jts build --exe</code><p>Build a standalone executable</p></div>
+        <div class="tool-cell"><code>jts test</code><p>Run every <code>.jts</code> test in a folder</p></div>
+        <div class="tool-cell"><code>jts profile</code><p>Report calls and instructions by function</p></div>
+        <div class="tool-cell"><code>jts bench</code><p>Repeat a script and report timings</p></div>
+        <div class="tool-cell"><code>jts pkg</code><p>Install, list, update and remove scrolls</p></div>
+        <div class="tool-cell"><code>jts lsp</code><p>Language server over JSON-RPC stdio</p></div>
+        <div class="tool-cell"><code>jts fmt</code><p>Format a file with four-space indentation</p></div>
+        <div class="tool-cell"><code>jts lint</code><p>Report warnings without changing the file</p></div>
+        <div class="tool-cell"><code>--update</code><p>Update to the latest release from GitHub</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-block alt" id="ide">
+    <div class="container">
+      <div class="section-label">IDE</div>
+      <h2 class="section-title">JTS IDE 2.1.14</h2>
+      <p class="section-subtitle">The Windows editor ships with the toolchain. Version 2.1.14 updates the interface and the installer.</p>
+      <div class="get-started-grid">
+        <div class="step">
+          <h3>Editor</h3>
+          <p>Syntax highlighting for generics, abstract classes, namespaces, visibility and <code>defer</code>. Output is colour-coded with Copy and Clear actions, and the status bar shows the run state.</p>
         </div>
-        <div class="tool-cell">
-          <code>jtsc</code>
-          <p>Compile source to <code>.jbc</code> bytecode</p>
+        <div class="step">
+          <h3>Navigation</h3>
+          <p>Errors show a count badge, messages use the full column width, and double-clicking an error selects the whole source line. The window fits scaled displays.</p>
         </div>
-        <div class="tool-cell">
-          <code>jtsvm</code>
-          <p>Execute compiled bytecode directly</p>
-        </div>
-        <div class="tool-cell">
-          <code>--update</code>
-          <p>Update to the latest release from GitHub</p>
+        <div class="step">
+          <h3>Installer</h3>
+          <p><code>JTS-IDE-Setup.exe</code> installs the editor, compiler, scrolls and tutorials without administrator rights. The build now uses MSVC when MinGW is not present.</p>
         </div>
       </div>
+      <p style="margin-top:22px;"><a class="btn" href="https://github.com/jayaswinjay-web/jtsdk/releases/tag/v2.1.14">Read the 2.1.14 release notes</a></p>
     </div>
   </section>
 

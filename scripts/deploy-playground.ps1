@@ -23,6 +23,15 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item (Join-Path $playground "*") $stage -Recurse -Force
 
+if ($Staging) {
+    # The auth middleware is deployed only with the private staging build.
+    $functionsDir = Join-Path $stage "functions"
+    New-Item -ItemType Directory -Force -Path $functionsDir | Out-Null
+    Copy-Item (Join-Path $root "scripts\staging-functions\_middleware.js") `
+              (Join-Path $functionsDir "_middleware.js") -Force
+    Write-Host "Staging auth middleware included." -ForegroundColor Yellow
+}
+
 $env:CLOUDFLARE_ACCOUNT_ID = $AccountId
 npx --yes wrangler pages deploy $stage --project-name $project --commit-dirty=true
 if ($LASTEXITCODE -ne 0) { throw "Deploy failed" }

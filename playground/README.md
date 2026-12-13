@@ -50,7 +50,7 @@ Then open `http://localhost:8080`.
 # stable  -> https://jts-playground.pages.dev/
 powershell -File scripts/deploy-playground.ps1
 
-# staging -> https://jts-playground-staging.pages.dev/
+# staging -> private URL, requires the staging user and token
 powershell -File scripts/deploy-playground.ps1 -Staging
 ```
 
@@ -58,7 +58,9 @@ powershell -File scripts/deploy-playground.ps1 -Staging
 
 - `.github/workflows/deploy-playground.yml` deploys `main` to **stable**.
 - `.github/workflows/deploy-playground-staging.yml` deploys the `staging` branch
-  (or a manual `workflow_dispatch`) to **staging**.
+  (or a manual `workflow_dispatch`) to the private **staging** project. Staging is
+  protected by HTTP Basic Auth using the Pages secrets `STAGING_USER` and
+  `STAGING_TOKEN`.
 
 Set repository secrets:
 
@@ -70,8 +72,8 @@ Set repository secrets:
 - Runtime executes fully in the browser - no server compute required.
 - Standard scrolls are **not** preloaded. `scrolls.js` writes their sources to
   MEMFS, and the VM executes a scroll only when the program says `bring <name>`.
-- The **Staging** link in the toolbar opens the staging compiler. New compiler
-  features should be tested there before being deployed to stable.
+- Staging is not linked from any public page. New compiler features are tested
+  there with the credentials held by the project owner before reaching stable.
 - `ask()` reads from the stdin panel in the playground.
 - Socket-based `http_server/http_request` are not supported in browser WASM runtime.
 - GUI builtins (`win/btn/lbl/...`) are not available in browser runtime.

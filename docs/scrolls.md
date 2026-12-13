@@ -143,4 +143,4 @@ say(mathx.square(7))               # 49
 - [Language specification](https://github.com/jayaswinjay-web/jtsdk/blob/main/LANGUAGE_SPEC.md#21-scrolls-packages)
 - [Built-in functions](builtins.md)
 - [Package manager](tooling.md#package-manager-jts-pkg)
-- [Playground](https://jts-playground.pages.dev/) · [Staging](https://jts-playground-staging.pages.dev/)
+- [Playground](https://jts-playground.pages.dev/)

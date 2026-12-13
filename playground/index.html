@@ -82,10 +82,6 @@
       .pane { border-right: 0; border-bottom: 1px solid var(--border); }
       #editor { min-height: 360px; }
     }
-    .env-link { color: var(--muted); text-decoration: none; font: 700 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; border: 1px solid var(--border); padding: 5px 9px; border-radius: 6px; }
-    .env-link:hover { color: #7dd3fc; border-color: #3b82f6; text-decoration: none; }
-    .staging-banner { padding: 9px 18px; background: #7c2d12; color: #ffedd5; font: 600 12px var(--mono); text-align: center; border-bottom: 1px solid #ea580c; }
-    .staging-banner a { color: #fff; font-weight: 800; margin-left: 12px; }
   </style>
 </head>
 <body>
@@ -95,7 +91,6 @@
       <span>JTS GO Playground <small>browser runtime</small></span>
     </div>
     <div class="actions">
-      <a id="envLink" class="env-link" href="https://jts-playground-staging.pages.dev/" title="Open the staging compiler">Staging</a>
       <select id="exampleSelect" aria-label="Example program">
         <option value="hello">Hello</option>
         <option value="variables">Variables & Math</option>
@@ -113,11 +108,6 @@
       <button id="runBtn" class="primary">Run â–¸</button>
       <span id="status" class="status warn">Loading runtime...</span>
     </div>
-  </div>
-
-  <div id="stagingBanner" class="staging-banner" style="display:none">
-    STAGING BUILD — new compiler features are tested here first.
-    <a href="https://jts-playground.pages.dev/">Switch to stable →</a>
   </div>
 
   <div class="layout">
@@ -257,14 +247,6 @@ pred = [1.0, 2.0, 3.0]
 actual = [1.1, 2.2, 2.9]
 say("MSE: " + str(mse(pred, actual)))`
     };
-
-    const isStaging = /staging/.test(location.hostname);
-    const envLink = document.getElementById('envLink');
-    if (isStaging) {
-      const banner = document.getElementById('stagingBanner');
-      if (banner) banner.style.display = 'block';
-      if (envLink) { envLink.textContent = 'Stable'; envLink.href = 'https://jts-playground.pages.dev/'; }
-    }
 
     const editor = document.getElementById('editor');
     const output = document.getElementById('output');
