@@ -36,25 +36,19 @@
     nav a:hover { color: var(--text); text-decoration: none; }
     nav a.active { color: var(--accent); }
 
-    .hero { background: linear-gradient(180deg, var(--bg), #fff); border-bottom: 1px solid var(--line); padding: 64px 0 52px; }
-    .hero .kicker { color: var(--accent); font-weight: 700; font-size: 0.82rem; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px; }
+    .hero { border-bottom: 1px solid var(--line); padding: 64px 0 52px; }
     .hero h1 { font-size: clamp(2rem, 4vw, 2.8rem); line-height: 1.15; letter-spacing: -0.02em; margin-bottom: 14px; }
     .hero p { color: var(--muted); max-width: 720px; font-size: 1.05rem; }
 
     .section { padding: 56px 0; }
     .section.alt { background: var(--bg); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
     .section h2 { font-size: 1.6rem; margin-bottom: 8px; letter-spacing: -0.01em; }
-    .section .sub { color: var(--muted); margin-bottom: 28px; }
 
     .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
     .card { display: block; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 22px; color: var(--text); transition: border-color .15s, transform .15s, box-shadow .15s; }
     .card:hover { text-decoration: none; border-color: #c9d7ee; transform: translateY(-2px); box-shadow: 0 8px 24px rgba(20,40,80,.06); }
-    .card .tag { display: inline-block; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); background: #eaf2fe; border-radius: 999px; padding: 3px 9px; margin-bottom: 12px; }
     .card h3 { font-size: 1.05rem; margin-bottom: 8px; }
     .card p { color: var(--muted); font-size: 0.92rem; }
-
-    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
-    .chip { font-size: 0.82rem; font-weight: 600; color: #24314a; background: #eef3fb; border: 1px solid #d9e4f5; border-radius: 999px; padding: 5px 12px; }
 
     .doc-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 24px; margin-top: 8px; }
     .doc-list a { display: flex; align-items: baseline; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); color: var(--text); font-weight: 500; }
@@ -100,29 +94,24 @@
 
   <section class="hero">
     <div class="container">
-      <div class="kicker">Documentation</div>
-      <h1>Everything you need to build with JTS GO.</h1>
-      <p>Language guides, the complete built-in reference, tooling manuals, and deep dives into the features added in 2026 — generics, abstract classes, namespaces, operator overloading, typed containers, threads, the profiler, the package manager, and the language server.</p>
+      <h1>JTS GO documentation</h1>
+      <p>Language guides, the complete built-in reference, tooling manuals, and deep dives into the features added in 2026: generics, abstract classes, namespaces, operator overloading, typed containers, threads, the profiler, the package manager, and the language server.</p>
     </div>
   </section>
 
   <section class="section">
     <div class="container">
       <h2>Start here</h2>
-      <p class="sub">New to JTS GO? Read these in order.</p>
       <div class="grid">
         <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/getting-started.md" target="_blank" rel="noopener">
-          <span class="tag">Guide</span>
           <h3>Getting Started</h3>
           <p>Install the runtime, create a project, run your first program, and build bytecode or a standalone executable.</p>
         </a>
         <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/LANGUAGE_SPEC.md" target="_blank" rel="noopener">
-          <span class="tag">Reference</span>
           <h3>Language Specification</h3>
           <p>Lexical structure, types, operators, control flow, functions, collections, OOP, errors, and built-ins.</p>
         </a>
         <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/tutorials.md" target="_blank" rel="noopener">
-          <span class="tag">Learn</span>
           <h3>Tutorials</h3>
           <p>Twelve hands-on lessons from <code>say("Hello")</code> through classes, files, errors, ML, and web services.</p>
         </a>
@@ -133,54 +122,31 @@
   <section class="section alt">
     <div class="container">
       <h2>New in 2026</h2>
-      <p class="sub">The features covered by the new documentation set.</p>
       <div class="grid">
         <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/advanced-features.md" target="_blank" rel="noopener">
-          <span class="tag">Language</span>
           <h3>Advanced Features</h3>
           <p>Generic functions with runtime type parameters, abstract classes, virtual/override, namespaces, visibility, finalizers, <code>defer</code>, operator overloading, typed containers, and threads.</p>
         </a>
         <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/regex-and-algorithms.md" target="_blank" rel="noopener">
-          <span class="tag">Standard library</span>
           <h3>Regex &amp; List Algorithms</h3>
           <p>Text-first regex functions, capture-group replacement, Unicode matching, <code>map_list</code>, <code>filter_list</code>, <code>reduce_list</code>, <code>sort_by</code>, and predicates.</p>
         </a>
         <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/tooling.md" target="_blank" rel="noopener">
-          <span class="tag">Toolchain</span>
           <h3>Tooling Guide</h3>
           <p>The profiler and <code>jts bench</code>, the scroll package manager, the language server, formatter, linter, test runner, standalone executables, and native FFI.</p>
         </a>
         <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/gui-widgets.md" target="_blank" rel="noopener">
-          <span class="tag">Desktop</span>
           <h3>Windows GUI Widgets</h3>
           <p>Checkboxes, sliders, progress bars, combo boxes, enable/visible state, change events, and window lifecycle.</p>
         </a>
         <a class="card" href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/builtins.md" target="_blank" rel="noopener">
-          <span class="tag">Reference</span>
           <h3>Built-in Functions</h3>
           <p>Every native function: strings, lists, dicts, sets, JSON, files, time, HTTP, GUI, regex, typed containers, threads, and the profiler.</p>
         </a>
         <a class="card" href="https://jts-playground.pages.dev/" target="_blank" rel="noopener">
-          <span class="tag">Try it</span>
           <h3>Online Playground</h3>
           <p>Run JTS GO entirely in your browser through WebAssembly. No install, no server, input inline in the terminal.</p>
         </a>
-      </div>
-      <div class="chips" aria-label="Feature list">
-        <span class="chip">Generics</span>
-        <span class="chip">Abstract classes</span>
-        <span class="chip">Namespaces</span>
-        <span class="chip">Operator overloading</span>
-        <span class="chip">Typed containers</span>
-        <span class="chip">Threads &amp; atomics</span>
-        <span class="chip">Profiler</span>
-        <span class="chip">jts bench</span>
-        <span class="chip">Package manager</span>
-        <span class="chip">Language server</span>
-        <span class="chip">defer / finalizers</span>
-        <span class="chip">C FFI</span>
-        <span class="chip">Explicit bring</span>
-        <span class="chip">Staging compiler</span>
       </div>
     </div>
   </section>
@@ -188,18 +154,17 @@
   <section class="section">
     <div class="container">
       <h2>All documents</h2>
-      <p class="sub">Browse the full documentation set on GitHub.</p>
       <div class="doc-list">
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/getting-started.md" target="_blank" rel="noopener">Getting Started <span>install · first program · build</span></a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/syntax.md" target="_blank" rel="noopener">Syntax <span>statements · blocks · comments</span></a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/types.md" target="_blank" rel="noopener">Types <span>numbers · strings · collections</span></a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/control-flow.md" target="_blank" rel="noopener">Control Flow <span>if · loops · break/continue</span></a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/functions.md" target="_blank" rel="noopener">Functions <span>parameters · closures · lambdas</span></a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/advanced-features.md" target="_blank" rel="noopener">Advanced Features <span>generics · OOP · threads</span></a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/regex-and-algorithms.md" target="_blank" rel="noopener">Regex &amp; Algorithms <span>patterns · higher-order lists</span></a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/tooling.md" target="_blank" rel="noopener">Tooling <span>profile · bench · pkg · lsp</span></a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/gui-widgets.md" target="_blank" rel="noopener">GUI Widgets <span>windows · controls · events</span></a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/scrolls.md" target="_blank" rel="noopener">Scrolls &amp; Imports <span>bring · natives vs scrolls · browser</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/getting-started.md" target="_blank" rel="noopener">Getting Started <span>install, first program, build</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/syntax.md" target="_blank" rel="noopener">Syntax <span>statements, blocks, comments</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/types.md" target="_blank" rel="noopener">Types <span>numbers, strings, collections</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/control-flow.md" target="_blank" rel="noopener">Control Flow <span>if, loops, break/continue</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/functions.md" target="_blank" rel="noopener">Functions <span>parameters, closures, lambdas</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/advanced-features.md" target="_blank" rel="noopener">Advanced Features <span>generics, OOP, threads</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/regex-and-algorithms.md" target="_blank" rel="noopener">Regex &amp; Algorithms <span>patterns, higher-order lists</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/tooling.md" target="_blank" rel="noopener">Tooling <span>profile, bench, pkg, lsp</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/gui-widgets.md" target="_blank" rel="noopener">GUI Widgets <span>windows, controls, events</span></a>
+        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/scrolls.md" target="_blank" rel="noopener">Scrolls &amp; Imports <span>bring, natives vs scrolls, browser</span></a>
         <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/builtins.md" target="_blank" rel="noopener">Built-in Functions <span>complete native reference</span></a>
         <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/LANGUAGE_SPEC.md" target="_blank" rel="noopener">Language Specification <span>formal semantics</span></a>
         <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/docs/vs-cpp-gap-analysis.md" target="_blank" rel="noopener">C++ Gap Analysis <span>capability comparison</span></a>
@@ -231,7 +196,7 @@
     </div>
     <div class="footer-bottom">
       <span>&copy; 2026 JTS GO. SETHUPATHI TECHNOLOGIES LLP.</span>
-      <span><a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener">jayaswinjay-web/jtsdk</a> · v0.9.3-beta</span>
+      <span><a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener">jayaswinjay-web/jtsdk</a>, v0.9.3-beta</span>
     </div>
   </footer>
 
