@@ -4,7 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>JTS GO | Programming Language by SETHUPATHI TECHNOLOGIES LLP</title>
-  <meta name="description" content="JTS GO is a modern programming language with a bytecode virtual machine. Sets, closures, OOP, ML/AI, and web development, built by SETHUPATHI TECHNOLOGIES LLP. Includes a free online compiler.">
+  <meta name="description" content="JTS GO is a bytecode-compiled programming language with a browser compiler, native IDE, explicit scroll modules and a one-binary toolchain. Built by SETHUPATHI TECHNOLOGIES LLP.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="preconnect" href="https://img.shields.io">
   <link rel="icon" type="image/x-icon" href="assets/favicon.ico">
   <link rel="icon" type="image/png" sizes="48x48" href="assets/logo-48.png">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/logo-32.png">
@@ -27,6 +29,20 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
     html { scroll-behavior: smooth; }
+
+    section[id] { scroll-margin-top: 68px; }
+    h1, h2, h3 { text-wrap: balance; }
+    a, button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    a:focus-visible, button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+      border-radius: 3px;
+    }
+    .skip-link {
+      position: absolute; left: 12px; top: -100px; z-index: 200;
+      background: var(--accent); color: #fff; padding: 8px 14px; border-radius: 4px;
+    }
+    .skip-link:focus { top: 8px; }
 
     body {
       font-family: var(--font);
@@ -198,7 +214,10 @@
       border: 1px solid var(--line);
       border-radius: 3px;
       padding: 22px 22px 24px;
+      min-width: 0; overflow-wrap: break-word;
+      transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
     }
+    .feature-cell:hover { border-color: #bfd2ef; box-shadow: 0 6px 18px rgba(20,40,80,.07); transform: translateY(-2px); }
     .feature-cell h3 {
       font-size: 0.98rem;
       font-weight: 600;
@@ -267,7 +286,7 @@
       border-radius: 3px;
       padding: 24px;
     }
-    .step-num {
+    .step-num { font-variant-numeric: tabular-nums;
       font-size: 1.3rem;
       font-weight: 600;
       color: var(--accent);
@@ -356,7 +375,7 @@
       border-radius: 3px;
       padding: 16px 16px 18px;
     }
-    .tutorial-cell .num {
+    .tutorial-cell .num { font-variant-numeric: tabular-nums;
       font-size: 0.72rem;
       font-weight: 600;
       letter-spacing: 1px;
@@ -393,9 +412,8 @@
       text-align: center;
     }
     .book-cell img {
-      width: 130px;
-      border-radius: 12px;
-      margin-bottom: 18px;
+      width: 130px; height: 130px; object-fit: contain;
+      border-radius: 12px; margin-bottom: 18px;
     }
     .book-cell h3 {
       font-size: 1.05rem;
@@ -495,9 +513,15 @@
       .section-block { padding: 48px 20px; }
       .hero h1 { font-size: 1.7rem; }
     }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .feature-cell { transition: none; }
+      .feature-cell:hover { transform: none; }
+    }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="site-header">
     <div class="header-inner">
@@ -518,10 +542,11 @@
     </div>
   </header>
 
+  <main id="main">
   <section class="hero">
     <div class="hero-grid">
       <div>
-        <img src="assets/logo-512.png" alt="JTS GO" style="width:128px;height:128px;margin-bottom:18px;">
+        <img src="assets/logo-512.png" alt="JTS GO" width="128" height="128" fetchpriority="high" style="width:128px;height:128px;margin-bottom:18px;">
         <h1>Programming that gets out of your way.</h1>
         <p>JTS GO is a bytecode-compiled language with one installer, zero configuration, and an IDE built in. From <code>say("Hello")</code> to ML models and web servers. No <code>pip</code> and no <code>PATH</code> setup.</p>
         <div class="hero-links">
@@ -531,10 +556,10 @@
           <a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener" class="link">View on GitHub</a>
         </div>
         <div style="margin-top:20px; display:flex; gap:10px; flex-wrap:wrap;">
-          <img src="https://img.shields.io/badge/Windows-Installer-0078d4?logo=windows&logoColor=white" alt="Windows Installer">
-          <img src="https://img.shields.io/npm/v/@jaytechsolutions/jts-go?logo=npm&logoColor=white" alt="npm">
-          <img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License">
-          <img src="https://img.shields.io/github/stars/jayaswinjay-web/jtsdk?style=social" alt="GitHub stars">
+          <img src="https://img.shields.io/badge/Windows-Installer-0078d4?logo=windows&logoColor=white" alt="Windows Installer" width="120" height="20" style="height:20px;width:auto;">
+          <img src="https://img.shields.io/npm/v/@jaytechsolutions/jts-go?logo=npm&logoColor=white" alt="npm" width="120" height="20" style="height:20px;width:auto;">
+          <img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License" width="120" height="20" style="height:20px;width:auto;">
+          <img src="https://img.shields.io/github/stars/jayaswinjay-web/jtsdk?style=social" alt="GitHub stars" width="120" height="20" style="height:20px;width:auto;">
         </div>
       </div>
       <div class="code-panel">
@@ -671,7 +696,7 @@ say(math.log2(8))    # 3</pre>
     <div class="container">
       <div class="section-label">Tutorials</div>
       <h2 class="section-title">Learn by running code</h2>
-      <p class="section-subtitle">A 12-part hands-on ladder, from "Hello, World!" to machine learning and web servers. Every tutorial is a runnable program with a challenge at the end.</p>
+      <p class="section-subtitle">A 12-part hands-on ladder, from “Hello, World!” to machine learning and web servers. Every tutorial is a runnable program with a challenge at the end.</p>
       <div class="tutorial-grid">
         <div class="tutorial-cell">
           <div class="num">01</div>
@@ -804,13 +829,13 @@ say(math.log2(8))    # 3</pre>
       <p class="section-subtitle">A comprehensive reference and a hands-on tutorial companion.</p>
       <div class="book-grid">
         <div class="book-cell">
-          <img src="assets/logo-512.png" alt="JTS GO Programming Language book">
+          <img src="assets/logo-512.png" alt="JTS GO Programming Language book" width="130" height="130" loading="lazy">
           <h3>The JTS GO Programming Language</h3>
           <p>149-page comprehensive reference and learning guide. From syntax basics to machine learning, web development, and the complete standard library. Every concept with verified code examples and output.</p>
           <a class="btn" href="https://github.com/jayaswinjay-web/jtsdk/raw/main/book/JTS-GO-Programming-Language.pdf" download>Download Reference Book</a>
         </div>
         <div class="book-cell">
-          <img src="assets/logo-512.png" alt="JTS GO Tutorials book">
+          <img src="assets/logo-512.png" alt="JTS GO Tutorials book" width="130" height="130" loading="lazy">
           <h3>JTS GO Tutorials: Learn by Doing</h3>
           <p>18-page hands-on companion. Twelve step-by-step programs from Hello, World! to machine learning and web servers. Every tutorial is a complete, runnable file you can run as-is.</p>
           <a class="btn" href="https://github.com/jayaswinjay-web/jtsdk/raw/main/book/JTS-GO-Tutorials.pdf" download>Download Tutorial Book</a>
@@ -822,10 +847,12 @@ say(math.log2(8))    # 3</pre>
     </div>
   </section>
 
+  </main>
+
   <footer class="site-footer">
     <div class="footer-inner">
       <div class="footer-brand">
-      <a href="#" class="logo"><img src="assets/logo-512.png" alt="JTS GO" style="height:40px;width:40px;vertical-align:-6px;margin-right:8px;">JTS GO</a>
+      <a href="#" class="logo"><img src="assets/logo-512.png" alt="JTS GO" width="40" height="40" loading="lazy" style="height:40px;width:40px;vertical-align:-6px;margin-right:8px;">JTS GO</a>
         <p>A modern programming language with a bytecode virtual machine. Designed for clarity, built for speed. Made by SETHUPATHI TECHNOLOGIES LLP.</p>
         <p style="margin-top:10px;"><a href="https://jts-playground.pages.dev/">Try the online JTS GO compiler</a></p>
       </div>
