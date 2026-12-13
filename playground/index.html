@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>JTS GO Playground</title>
   <meta name="description" content="Run JTS GO code in your browser - free online compiler and playground powered by WebAssembly.">
-  <link rel="icon" type="image/x-icon" href="../assets/favicon.ico">
+  <link rel="icon" type="image/x-icon" href="./favicon.ico">
   <style>
     :root {
       --bg: #0f1117;
@@ -82,6 +82,10 @@
       .pane { border-right: 0; border-bottom: 1px solid var(--border); }
       #editor { min-height: 360px; }
     }
+    .env-link { color: var(--muted); text-decoration: none; font: 700 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; border: 1px solid var(--border); padding: 5px 9px; border-radius: 6px; }
+    .env-link:hover { color: #7dd3fc; border-color: #3b82f6; text-decoration: none; }
+    .staging-banner { padding: 9px 18px; background: #7c2d12; color: #ffedd5; font: 600 12px var(--mono); text-align: center; border-bottom: 1px solid #ea580c; }
+    .staging-banner a { color: #fff; font-weight: 800; margin-left: 12px; }
   </style>
 </head>
 <body>
@@ -91,6 +95,7 @@
       <span>JTS GO Playground <small>browser runtime</small></span>
     </div>
     <div class="actions">
+      <a id="envLink" class="env-link" href="https://jts-playground-staging.pages.dev/" title="Open the staging compiler">Staging</a>
       <select id="exampleSelect" aria-label="Example program">
         <option value="hello">Hello</option>
         <option value="variables">Variables & Math</option>
@@ -108,6 +113,11 @@
       <button id="runBtn" class="primary">Run â–¸</button>
       <span id="status" class="status warn">Loading runtime...</span>
     </div>
+  </div>
+
+  <div id="stagingBanner" class="staging-banner" style="display:none">
+    STAGING BUILD — new compiler features are tested here first.
+    <a href="https://jts-playground.pages.dev/">Switch to stable →</a>
   </div>
 
   <div class="layout">
@@ -248,6 +258,14 @@ actual = [1.1, 2.2, 2.9]
 say("MSE: " + str(mse(pred, actual)))`
     };
 
+    const isStaging = /staging/.test(location.hostname);
+    const envLink = document.getElementById('envLink');
+    if (isStaging) {
+      const banner = document.getElementById('stagingBanner');
+      if (banner) banner.style.display = 'block';
+      if (envLink) { envLink.textContent = 'Stable'; envLink.href = 'https://jts-playground.pages.dev/'; }
+    }
+
     const editor = document.getElementById('editor');
     const output = document.getElementById('output');
     const statusEl = document.getElementById('status');
@@ -301,6 +319,21 @@ say("MSE: " + str(mse(pred, actual)))`
     window.JTS_stdout = function(text) { appendOutput(text); };
     window.JTS_stderr = function(text) { appendOutput(text); };
 
+    // Scroll sources are embedded into MEMFS but never executed here.
+    // A program gets them only when it says `bring <name>`.
+    function installScrollFiles() {
+      if (!window.Module || !Module.FS || !window.JTS_SCROLLS) return;
+      try {
+        if (!Module.FS.analyzePath('/scrolls').exists) Module.FS.mkdir('/scrolls');
+        for (const name of Object.keys(window.JTS_SCROLLS)) {
+          const path = '/scrolls/' + name + '.jts';
+          if (!Module.FS.analyzePath(path).exists) Module.FS.writeFile(path, window.JTS_SCROLLS[name]);
+        }
+      } catch (e) {
+        console.warn('JTS GO: could not install scroll files', e);
+      }
+    }
+
     async function initJtsRuntime() {
       if (jtsReady) return;
       if (typeof Module !== 'undefined' && (Module.cwrap || Module.ccall)) {
@@ -338,6 +371,9 @@ say("MSE: " + str(mse(pred, actual)))`
       setStatus('Running...', '');
       runBtn.disabled = true;
       await new Promise(r => setTimeout(r, 10));
+      // Install scroll sources only now: the runtime is fully initialised and
+      // this never executes them — a program must still say `bring <name>`.
+      installScrollFiles();
       try {
         const rc = await jtsRun(code);
         if (rc === 0) setStatus('Finished (exit 0)', 'ok');
@@ -456,14 +492,15 @@ say("MSE: " + str(mse(pred, actual)))`
     window.Module.print = function(text) { appendOutput(text + '\n'); };
     window.Module.printErr = function(text) { appendOutput(text + '\n'); };
     window.Module.noInitialRun = true;
-    Module.locateFile = function(path){ if(path.endsWith('.wasm')) return './jts.bin'; return path; };
+    Module.locateFile = function(path){ if(path.endsWith('.wasm')) return './jts.bin?v=27'; return path; };
 
     // If jts.js loads before this script runs in some setups, initRuntime handles it.
     window.addEventListener('load', () => {
       setTimeout(initJtsRuntime, 0);
     });
   </script>
-  <script src="./jts.js?v=26"></script>
+  <script src="./scrolls.js?v=1"></script>
+  <script src="./jts.js?v=27"></script>
 </body>
 </html>
 

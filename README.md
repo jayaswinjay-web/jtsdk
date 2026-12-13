@@ -272,6 +272,7 @@ say("Combined flags: " + str(flags))
 | :--- | :--- |
 | [Getting Started](docs/getting-started.md) | Install, run, and build your first project |
 | [Language Specification](LANGUAGE_SPEC.md) | Complete syntax and semantics reference |
+| [Scrolls & Explicit Imports](docs/scrolls.md) | Why nothing is preloaded, `bring` syntax, natives vs scrolls, browser MEMFS, packages |
 | [Advanced Features](docs/advanced-features.md) | Generics, abstract classes, namespaces, visibility, finalizers, `defer`, operator overloading, typed containers, threads |
 | [Regex and List Algorithms](docs/regex-and-algorithms.md) | Regex syntax, replacement groups, `map_list` / `filter_list` / `sort_by` |
 | [Tooling Guide](docs/tooling.md) | Profiler, benchmark, package manager, LSP, formatter, linter, tests, standalone executables, FFI, WASM build |
@@ -375,12 +376,12 @@ powershell ./jtside/build.ps1
 **JTS GO** is open-source software released under the [Apache License 2.0](LICENSE).
 
 ```
-Copyright (c) 2025–2026 JayTech Solutions. All Rights Reserved.
+Copyright (c) 2025–2026 SETHUPATHI TECHNOLOGIES LLP. All Rights Reserved.
 ```
 
 ---
 
 <div align="center">
-  <b>Built with passion by JayTech Solutions</b><br>
+  <b>Built with passion by SETHUPATHI TECHNOLOGIES LLP</b><br>
   <i>Empowering the next generation of software developers.</i>
 </div>

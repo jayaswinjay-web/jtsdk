@@ -17,7 +17,7 @@ app_js = read_file("public/app.js")
 # ---- JSON API data ----
 projects_json = read_file("data/projects.json")
 skills_json = '{"skills": ["JTS GO", "C", "Algorithms", "Web", "ML", "Data Structures"]}'
-about_json = '{"name": "Jay Tech Solutions", "founded": 2024, "mission": "The easiest programming language to learn."}'
+about_json = '{"name": "SETHUPATHI TECHNOLOGIES LLP", "founded": 2024, "mission": "The easiest programming language to learn."}'
 
 say("All assets loaded.")
 

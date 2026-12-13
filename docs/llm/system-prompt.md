@@ -65,6 +65,27 @@ Always answer concisely for a beginner audience.
 - **`say(x)`** for output, **`ask(prompt)`** for input.
 - **`void`** for nothing/null — never `nil`.
 
+## Desktop GUI (Windows)
+
+Build a native window with `win`, `lbl`, `txt`, `btn`, `on`, `show`:
+
+```
+w = win("App", 400, 300)
+lbl_count = lbl(w, "Count: 0", 20, 20, 150, 24)
+btn_add = btn(w, "Add", 20, 60, 80, 36)
+
+count = 0
+func add()
+    count += 1              # MUST use += here, not count = count + 1
+    set_text(lbl_count, "Count: " + str(count))
+end
+on(btn_add, add)
+show(w)                     # blocks until window closes
+```
+
+Rules: mutate top-level state with `+=`/`-=` (not plain `=`); widgets take
+`(parent, text, x, y, w, h)`; `show()` blocks, so code after it runs after close.
+
 ## Keywords
 
 `say ask func end if elif else while for of return class extends new self super
@@ -86,7 +107,7 @@ else
     say("Grade: F")
 end
 
-for i of 0 to 10        # INCLUSIVE: i = 0,1,2,...,10
+for i of 0 to 10        # END-EXCLUSIVE: i = 0,1,2,...,9
     say(i)
 end
 
@@ -230,8 +251,6 @@ end
 http_route(srv, "GET", "/", handler)   # pass function reference
 ```
 
-```
-
 ## ML/AI built-ins
 
 ```
@@ -259,6 +278,7 @@ say(mse([1, 2], [1.1, 2.1]))
 
 ## Scrolls (packages)
 
+No scroll is ever loaded automatically; built-in natives are always available but scroll functions require an explicit `bring`. In the browser playground the standard scroll sources exist in MEMFS yet are still executed only by `bring`.
 `bring name` loads `name.jts` from the scrolls directory. Values defined in the
 scroll become available both namespaced (`name.value`) and as globals.
 `bring a.b` loads `a/b.jts`. Bringing the same scroll twice does not re-execute it.
@@ -322,3 +342,65 @@ scroll become available both namespaced (`name.value`) and as globals.
    x = void  # ✓
    # x = nil  # ✗ doesn't exist
    ```
+
+## Building long strings / HTML (AI: READ THIS, it causes most compile failures)
+
+The parser has NO multi-line strings and NO escape sequences. When you build
+HTML or long text, follow these rules **exactly**:
+
+- Every string literal starts with `"` and **ends with `"` on the SAME line**.
+  A line with an unclosed quote is a hard compile error AND the IDE rejects it.
+- The `#` character inside a CSS rule like `color:#f4f4f4;` is fine **only
+  inside a string**. NEVER start a `#` comment inside a dict, an expression, or
+  right after `load_count()`.
+- CSS braces `{ }` inside strings are fine — the string is still closed by `"`.
+- Prefer building long output with **one line per concatenation**:
+  ```
+  func page()
+      html = "<h1>Hi</h1>"
+      html = html + "<p>part one</p>"
+      html = html + "<p>part two</p>"
+      return html
+  end
+  ```
+- Never split a string across two lines:
+  ```
+  x = "hello"   # ✓
+  x = "hello    # ✗ unclosed — compile error
+      world"
+  ```
+- After writing a file, mentally re-check: every `"` you opened has a matching
+  closing `"` on the same line; every `{`/`[`/`(` has a matching closer; every
+  `func`/`if`/`for`/`while`/`class` has an `end`.
+
+**Complete correct full-stack example (counter app with JSON API):**
+
+```
+state = {"count": 0}
+
+func page()
+    html = "<h1>Counter</h1>"
+    html = html + "<p>count: " + str(state["count"]) + "</p>"
+    return html
+end
+
+func api_count()
+    return json_stringify({"count": state["count"]})
+end
+
+func api_inc()
+    state["count"] = state["count"] + 1
+    return json_stringify({"count": state["count"]})
+end
+
+srv = http_server(8080)
+http_route(srv, "GET", "/", page)
+http_route(srv, "GET", "/api/count", api_count)
+http_route(srv, "GET", "/api/inc", api_inc)
+say("running on http://localhost:8080")
+http_start(srv)
+```
+
+Note the dict literals: `{"count": state["count"]}` — comma between entries,
+closing `}`, and the `return json_stringify(...)` line closes with `)`. Every
+function ends with its own `end`.

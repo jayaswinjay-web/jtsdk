@@ -8,7 +8,7 @@ Each tutorial is a small `.jts` program you can run yourself. `say` prints to th
 jts tutorials/01_hello.jts
 ```
 
-Some tutorials use standard-library scrolls (`bring math`, `bring json`, ...). They resolve from any working directory.
+Some tutorials use standard-library scrolls (`bring math`, `bring json`, ...). Scrolls are never preloaded: the `bring` line is what makes those functions available, in the CLI and in the browser. They resolve from any working directory.
 
 | # | Tutorial | Topics | File |
 |---|----------|--------|------|

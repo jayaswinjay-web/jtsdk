@@ -562,7 +562,8 @@ raised. `map_list` expects a JTS function/closure, not a native built-in.
 ## New built-in families (2026)
 
 The following families were added in the 2026 release. See the linked guides for
-details and examples.
+details and examples. Built-in natives need no import; scroll functions always
+require an explicit `bring` — see [Scrolls and Explicit Imports](scrolls.md).
 
 ### Regex — [full reference](regex-and-algorithms.md)
 

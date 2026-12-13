@@ -1605,6 +1605,6 @@ say(s.contains("ell"))
 ---
 
 <p align="center">
-  Made with passion by <b>JayTech Solutions</b><br>
+  Made with passion by <b>SETHUPATHI TECHNOLOGIES LLP</b><br>
   JTS GO v0.9.0-beta — 2026
 </p>

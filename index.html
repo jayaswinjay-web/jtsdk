@@ -4,827 +4,378 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>JTS GO | Programming Language by SETHUPATHI TECHNOLOGIES LLP</title>
-  <meta name="description" content="JTS GO is a modern programming language with a bytecode virtual machine. Sets, closures, OOP, ML/AI, and web development, built by SETHUPATHI TECHNOLOGIES LLP. Includes a free online compiler.">
+  <meta name="description" content="JTS GO is a free, bytecode-compiled programming language with a browser playground, native IDE, explicit scroll modules, generics, regex, threads and real tooling.">
   <link rel="icon" type="image/x-icon" href="assets/favicon.ico">
   <link rel="icon" type="image/png" sizes="48x48" href="assets/logo-48.png">
-  <link rel="icon" type="image/png" sizes="32x32" href="assets/logo-32.png">
-  <link rel="icon" type="image/png" sizes="16x16" href="assets/logo-16.png">
   <link rel="apple-touch-icon" href="assets/logo-192.png">
   <style>
     :root {
-      --text: #1a1a1a;
-      --muted: #5f6368;
-      --line: #e2e2e2;
-      --bg: #f7f8fa;
-      --accent: #1a73e8;
-      --accent-dark: #1765cc;
-      --code-bg: #f6f8fa;
-      --code-fg: #24292f;
-      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      --mono: "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", Menlo, monospace;
+      --ink: #101828;
+      --muted: #5b6474;
+      --faint: #8a93a3;
+      --line: #e4e8ef;
+      --paper: #ffffff;
+      --wash: #f6f8fc;
+      --navy: #0b1f3a;
+      --navy-2: #122947;
+      --accent: #2563eb;
+      --accent-soft: #eaf1ff;
+      --green: #0f9d6e;
+      --code-bg: #0d1626;
+      --code-ink: #dbe6f5;
+      --kw: #7dd3fc;
+      --str: #fca5a5;
+      --num: #bef264;
+      --cmt: #94a3b8;
+      --radius: 16px;
+      --shadow: 0 18px 50px rgba(14, 31, 56, .10);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+      --mono: "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", Menlo, monospace;
     }
-
     * { margin: 0; padding: 0; box-sizing: border-box; }
-
     html { scroll-behavior: smooth; }
-
-    body {
-      font-family: var(--font);
-      background: #fff;
-      color: var(--text);
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-
+    body { font-family: var(--font); color: var(--ink); background: var(--paper); line-height: 1.65; -webkit-font-smoothing: antialiased; }
     a { color: var(--accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
     code, pre { font-family: var(--mono); }
+    .wrap { max-width: 1140px; margin: 0 auto; padding: 0 24px; }
+    .mono-label { font: 700 11px/1.4 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--accent); }
 
-    .container {
-      max-width: 1080px;
-      margin: 0 auto;
-      padding: 0 24px;
-    }
+    /* ---- nav ---- */
+    header { position: sticky; top: 0; z-index: 100; background: rgba(255,255,255,.92); backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
+    .nav { max-width: 1140px; margin: 0 auto; padding: 0 24px; height: 64px; display: flex; align-items: center; gap: 28px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 850; font-size: 1.15rem; color: var(--ink); letter-spacing: -.02em; }
+    .brand:hover { text-decoration: none; }
+    .brand img { width: 30px; height: 30px; }
+    .nav nav { display: flex; gap: 22px; margin-left: auto; align-items: center; flex-wrap: wrap; }
+    .nav nav a { color: var(--muted); font-size: .92rem; font-weight: 600; }
+    .nav nav a.cta { background: var(--navy); color: white; padding: 8px 15px; border-radius: 9px; }
+    .nav nav a.cta:hover { background: var(--accent); text-decoration: none; }
+    .hamb { display: none; margin-left: auto; border: 1px solid var(--line); background: white; border-radius: 8px; padding: 6px 10px; font-weight: 700; }
 
-    /* ===== HEADER ===== */
-    .site-header {
-      background: #fff;
-      border-bottom: 1px solid var(--line);
-      position: sticky;
-      top: 0;
-      z-index: 100;
-    }
-    .header-inner {
-      max-width: 1080px;
-      margin: 0 auto;
-      padding: 0 24px;
-      height: 60px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .logo {
-      font-weight: 600;
-      font-size: 1.05rem;
-      color: var(--text);
-      letter-spacing: 0.2px;
-    }
-    nav { display: flex; gap: 26px; align-items: center; }
-    nav a {
-      color: var(--muted);
-      font-size: 0.9rem;
-    }
-    nav a:hover { color: var(--text); text-decoration: none; }
-    .hamburger {
-      display: none;
-      background: none;
-      border: 1px solid var(--line);
-      border-radius: 2px;
-      color: var(--text);
-      padding: 5px 10px;
-      cursor: pointer;
-      font-size: 1rem;
-    }
+    /* ---- hero ---- */
+    .hero { background: radial-gradient(900px 420px at 80% -10%, #1b3b6b 0%, transparent 60%), linear-gradient(160deg, var(--navy), var(--navy-2)); color: #fff; overflow: hidden; }
+    .hero .wrap { display: grid; grid-template-columns: 1.05fr .95fr; gap: 54px; align-items: center; padding-top: 78px; padding-bottom: 78px; }
+    .hero .mono-label { color: #93c5fd; }
+    .hero h1 { font-size: clamp(2.6rem, 5.2vw, 4.1rem); line-height: 1.05; letter-spacing: -.045em; margin: 16px 0 18px; font-weight: 850; }
+    .hero h1 span { color: #7dd3fc; }
+    .hero p.lede { color: #c7d5ea; font-size: 1.12rem; max-width: 560px; }
+    .hero-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 30px; }
+    .btn { display: inline-flex; align-items: center; gap: 8px; border-radius: 10px; padding: 12px 20px; font-weight: 750; font-size: .96rem; border: 1px solid transparent; }
+    .btn-primary { background: white; color: var(--navy); }
+    .btn-primary:hover { background: #eaf1ff; text-decoration: none; }
+    .btn-ghost { border-color: rgba(255,255,255,.3); color: white; }
+    .btn-ghost:hover { border-color: white; text-decoration: none; }
+    .hero-facts { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 30px; color: #9fb3cf; font-size: .86rem; }
+    .hero-facts b { color: #fff; font-weight: 700; }
 
-    /* ===== HERO ===== */
-    .hero {
-      background: #fff;
-      border-bottom: 1px solid var(--line);
-    }
-    .hero-grid {
-      max-width: 1080px;
-      margin: 0 auto;
-      padding: 72px 24px 80px;
-      display: grid;
-      grid-template-columns: 5fr 6fr;
-      gap: 56px;
-      align-items: center;
-    }
-    .hero h1 {
-      font-size: 2.2rem;
-      font-weight: 600;
-      line-height: 1.25;
-      letter-spacing: -0.2px;
-      color: var(--text);
-      margin-bottom: 16px;
-    }
-    .hero p {
-      font-size: 1rem;
-      color: var(--muted);
-      line-height: 1.7;
-      max-width: 460px;
-      margin-bottom: 26px;
-    }
-    .hero-links {
-      display: flex;
-      gap: 24px;
-      align-items: center;
-      flex-wrap: wrap;
-      font-size: 0.95rem;
-      font-weight: 500;
-    }
-    .hero-links .btn {
-      display: inline-block;
-      background: var(--accent);
-      color: #fff;
-      padding: 10px 20px;
-      border-radius: 2px;
-      font-weight: 500;
-    }
-    .hero-links .btn:hover { background: var(--accent-dark); text-decoration: none; }
-    .hero-links .link { color: var(--accent); }
+    .code-card { background: var(--code-bg); border: 1px solid #223354; border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+    .code-bar { display: flex; align-items: center; gap: 7px; padding: 11px 14px; background: #111d31; border-bottom: 1px solid #223354; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; }
+    .dot:nth-child(2) { background: #f59e0b; }
+    .dot:nth-child(3) { background: #22c55e; }
+    .code-bar span.file { margin-left: 10px; font: 600 12px var(--mono); color: #8fa3c4; }
+    .code-card pre { padding: 20px; color: var(--code-ink); font-size: 13px; line-height: 1.75; overflow-x: auto; }
+    .kw { color: var(--kw); } .str { color: var(--str); } .num { color: var(--num); } .cmt { color: var(--cmt); font-style: italic; }
+    .out { border-top: 1px solid #223354; padding: 12px 20px; font: 13px/1.7 var(--mono); color: #86efac; background: #0a1424; }
 
-    /* ===== CODE PANELS ===== */
-    .code-panel {
-      border: 1px solid var(--line);
-      border-radius: 3px;
-      overflow: hidden;
-      background: #fff;
-    }
-    .code-head {
-      background: var(--code-bg);
-      border-bottom: 1px solid var(--line);
-      padding: 8px 14px;
-      font-size: 0.78rem;
-      color: var(--muted);
-      font-family: var(--mono);
-    }
-    .code-panel pre {
-      background: #fff;
-      padding: 18px 20px;
-      font-size: 0.84rem;
-      line-height: 1.75;
-      color: var(--code-fg);
-      overflow-x: auto;
-      white-space: pre;
-    }
+    /* ---- sections ---- */
+    section.block { padding: 76px 0; }
+    section.block.alt { background: var(--wash); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .head { max-width: 720px; margin-bottom: 36px; }
+    .head h2 { font-size: clamp(1.9rem, 3.4vw, 2.6rem); letter-spacing: -.035em; line-height: 1.15; margin: 10px 0 10px; }
+    .head p { color: var(--muted); font-size: 1.05rem; }
+    .grid { display: grid; gap: 18px; }
+    .g3 { grid-template-columns: repeat(3, 1fr); }
+    .g4 { grid-template-columns: repeat(4, 1fr); }
+    .g2 { grid-template-columns: repeat(2, 1fr); }
+    .card { background: white; border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; transition: transform .16s, box-shadow .16s, border-color .16s; }
+    .card:hover { transform: translateY(-3px); box-shadow: var(--shadow); border-color: #c9d8f0; }
+    .card h3 { font-size: 1.08rem; margin-bottom: 7px; letter-spacing: -.01em; }
+    .card p { color: var(--muted); font-size: .93rem; }
+    .card .ic { font-size: 1.5rem; margin-bottom: 12px; display: block; }
+    .pillar { border-top: 4px solid var(--accent); }
 
-    /* ===== SECTIONS ===== */
-    .section-block { padding: 64px 24px; }
-    .section-block.alt { background: var(--bg); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-    .section-block > .container { max-width: 1080px; }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: center; }
+    .split .steps { counter-reset: s; }
+    .step { padding: 16px 0 16px 54px; position: relative; border-bottom: 1px solid var(--line); }
+    .step:before { counter-increment: s; content: counter(s); position: absolute; left: 0; top: 14px; width: 34px; height: 34px; border-radius: 9px; background: var(--accent-soft); color: var(--accent); font: 800 14px/34px var(--mono); text-align: center; }
+    .step b { display: block; margin-bottom: 2px; }
 
-    .section-label {
-      font-size: 0.78rem;
-      font-weight: 600;
-      letter-spacing: 1.2px;
-      text-transform: uppercase;
-      color: var(--muted);
-      margin-bottom: 10px;
-    }
-    .section-title {
-      font-size: 1.7rem;
-      font-weight: 600;
-      letter-spacing: -0.2px;
-      color: var(--text);
-      margin-bottom: 12px;
-    }
-    .section-subtitle {
-      font-size: 0.98rem;
-      color: var(--muted);
-      line-height: 1.7;
-      max-width: 640px;
-      margin-bottom: 40px;
-    }
+    .code-inline { background: var(--code-bg); color: var(--code-ink); border-radius: var(--radius); padding: 22px; overflow-x: auto; font-size: 13px; line-height: 1.8; }
+    .note { margin-top: 18px; border-left: 3px solid var(--accent); background: var(--accent-soft); color: #24406d; padding: 14px 18px; border-radius: 0 10px 10px 0; font-size: .93rem; }
 
-    /* ===== FEATURES ===== */
-    .features-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
-    }
-    .feature-cell {
-      background: #fff;
-      border: 1px solid var(--line);
-      border-radius: 3px;
-      padding: 22px 22px 24px;
-    }
-    .feature-cell h3 {
-      font-size: 0.98rem;
-      font-weight: 600;
-      color: var(--text);
-      margin-bottom: 7px;
-    }
-    .feature-cell p {
-      font-size: 0.86rem;
-      color: var(--muted);
-      line-height: 1.65;
-    }
-    .feature-cell code {
-      background: var(--code-bg);
-      border: 1px solid var(--line);
-      padding: 1px 4px;
-      border-radius: 2px;
-      font-size: 0.8rem;
-      color: var(--text);
-    }
+    .cmd-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    .cmd { background: var(--navy); color: #e8f0ff; padding: 18px; border-radius: 12px; }
+    .cmd code { color: #7dd3fc; font-size: 13px; font-weight: 700; }
+    .cmd span { display: block; color: #9fb3cf; font-size: .85rem; margin-top: 6px; }
 
-    /* ===== LANGUAGE ===== */
-    .language-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 56px;
-      align-items: start;
-    }
-    .language-grid h2 { margin-bottom: 12px; }
-    .language-grid > div > p { color: var(--muted); font-size: 0.96rem; margin-bottom: 24px; line-height: 1.7; }
-    .language-list { list-style: none; }
-    .language-list li {
-      display: flex;
-      gap: 10px;
-      align-items: baseline;
-      padding: 10px 0;
-      border-bottom: 1px solid var(--line);
-      font-size: 0.92rem;
-      color: var(--muted);
-    }
-    .language-list li:last-child { border-bottom: none; }
-    .language-list .dot {
-      width: 5px;
-      height: 5px;
-      background: var(--accent);
-      border-radius: 50%;
-      flex-shrink: 0;
-    }
-    .language-list code {
-      background: var(--code-bg);
-      border: 1px solid var(--line);
-      padding: 1px 4px;
-      border-radius: 2px;
-      font-size: 0.8rem;
-      color: var(--text);
-    }
+    .cta-band { background: linear-gradient(120deg, var(--accent), #7c3aed); color: white; border-radius: 20px; padding: 42px; display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
+    .cta-band h2 { font-size: 1.8rem; letter-spacing: -.03em; }
+    .cta-band p { color: #e6eaff; }
+    .cta-band .btn { background: white; color: var(--accent); }
 
-    /* ===== GET STARTED ===== */
-    .get-started-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
-    }
-    .step {
-      background: #fff;
-      border: 1px solid var(--line);
-      border-radius: 3px;
-      padding: 24px;
-    }
-    .step-num {
-      font-size: 1.3rem;
-      font-weight: 600;
-      color: var(--accent);
-      margin-bottom: 12px;
-    }
-    .step h3 {
-      font-size: 0.98rem;
-      font-weight: 600;
-      color: var(--text);
-      margin-bottom: 7px;
-    }
-    .step p { font-size: 0.86rem; color: var(--muted); line-height: 1.65; margin-bottom: 14px; }
-    .step .note { font-size: 0.78rem; padding: 10px 12px; border: 1px solid var(--border, rgba(255,255,255,0.1)); border-radius: 8px; }
-    .cmd {
-      background: var(--code-bg);
-      border: 1px solid var(--line);
-      border-radius: 2px;
-      padding: 10px 12px;
-      font-family: var(--mono);
-      font-size: 0.8rem;
-      color: var(--text);
-      word-break: break-all;
-    }
-    .step .external { font-size: 0.88rem; font-weight: 500; }
-    .os-picker {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 8px;
-      margin-bottom: 14px;
-    }
-    .os-btn {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 3px;
-      padding: 12px 6px;
-      background: var(--code-bg);
-      border: 1px solid var(--line);
-      border-radius: 3px;
-      color: var(--text);
-      font-size: 0.82rem;
-      font-weight: 600;
-      text-align: center;
-    }
-    .os-btn span { font-size: 0.7rem; font-weight: 400; color: var(--muted); }
-    .os-btn:hover {
-      background: var(--accent);
-      color: #fff;
-      border-color: var(--accent);
-      text-decoration: none;
-    }
-    .os-btn:hover span { color: rgba(255,255,255,0.85); }
+    footer { background: #0b1423; color: #a9b6c9; padding: 50px 0 24px; }
+    .foot { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 32px; }
+    footer h4 { color: white; font-size: .82rem; text-transform: uppercase; letter-spacing: .1em; margin-bottom: 12px; }
+    footer a { color: #a9b6c9; display: block; margin-bottom: 8px; font-size: .92rem; }
+    footer a:hover { color: white; }
+    .foot .brand { color: white; margin-bottom: 12px; }
+    .foot p { font-size: .9rem; max-width: 420px; }
+    .bottom { border-top: 1px solid #1d2a3e; margin-top: 34px; padding-top: 18px; display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap; font-size: .84rem; }
 
-    /* ===== TOOLCHAIN ===== */
-    .toolchain-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 16px;
-    }
-    .tool-cell {
-      background: #fff;
-      border: 1px solid var(--line);
-      border-radius: 3px;
-      padding: 20px 20px 22px;
-    }
-    .tool-cell code {
-      display: block;
-      font-family: var(--mono);
-      font-size: 1.02rem;
-      font-weight: 600;
-      color: var(--text);
-      margin-bottom: 6px;
-    }
-    .tool-cell p { font-size: 0.84rem; color: var(--muted); line-height: 1.6; }
-
-    /* ===== TUTORIALS ===== */
-    .tutorial-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 14px;
-    }
-    .tutorial-cell {
-      background: #fff;
-      border: 1px solid var(--line);
-      border-radius: 3px;
-      padding: 16px 16px 18px;
-    }
-    .tutorial-cell .num {
-      font-size: 0.72rem;
-      font-weight: 600;
-      letter-spacing: 1px;
-      text-transform: uppercase;
-      color: var(--accent);
-      margin-bottom: 6px;
-    }
-    .tutorial-cell h3 {
-      font-size: 0.92rem;
-      font-weight: 600;
-      color: var(--text);
-      margin-bottom: 5px;
-    }
-    .tutorial-cell h3 a { color: var(--text); }
-    .tutorial-cell p {
-      font-size: 0.8rem;
-      color: var(--muted);
-      line-height: 1.6;
-    }
-
-    /* ===== BOOKS ===== */
-    .book-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 16px;
-      max-width: 880px;
-      margin: 0 auto;
-    }
-    .book-cell {
-      background: #fff;
-      border: 1px solid var(--line);
-      border-radius: 3px;
-      padding: 30px 26px 32px;
-      text-align: center;
-    }
-    .book-cell img {
-      width: 130px;
-      border-radius: 12px;
-      margin-bottom: 18px;
-    }
-    .book-cell h3 {
-      font-size: 1.05rem;
-      font-weight: 600;
-      color: var(--text);
-      margin-bottom: 8px;
-    }
-    .book-cell p {
-      font-size: 0.85rem;
-      color: var(--muted);
-      line-height: 1.7;
-      margin-bottom: 16px;
-    }
-
-    /* ===== FOOTER ===== */
-    .site-footer {
-      background: var(--bg);
-      border-top: 1px solid var(--line);
-      padding: 48px 24px 22px;
-    }
-    .footer-inner {
-      max-width: 1080px;
-      margin: 0 auto;
-      display: grid;
-      grid-template-columns: 2fr 1fr 1fr 1fr;
-      gap: 40px;
-      padding-bottom: 32px;
-    }
-    .footer-brand .logo { color: var(--text); display: inline-block; margin-bottom: 10px; }
-    .footer-brand p {
-      font-size: 0.85rem;
-      color: var(--muted);
-      line-height: 1.7;
-      max-width: 320px;
-    }
-    .footer-col h4 {
-      font-size: 0.78rem;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 1px;
-      color: var(--text);
-      margin-bottom: 12px;
-    }
-    .footer-col a {
-      display: block;
-      color: var(--muted);
-      font-size: 0.86rem;
-      padding: 3px 0;
-    }
-    .footer-col a:hover { color: var(--text); text-decoration: none; }
-    .footer-bottom {
-      max-width: 1080px;
-      margin: 0 auto;
-      padding-top: 16px;
-      border-top: 1px solid var(--line);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 10px;
-      font-size: 0.8rem;
-      color: var(--muted);
-    }
-
-    /* ===== RESPONSIVE ===== */
     @media (max-width: 900px) {
-      .hero-grid { grid-template-columns: 1fr; gap: 36px; padding: 48px 24px 56px; }
-      .hero p { max-width: none; }
-      .features-grid, .get-started-grid { grid-template-columns: 1fr 1fr; }
-      .os-picker { grid-template-columns: 1fr 1fr 1fr; }
-      .tutorial-grid { grid-template-columns: 1fr 1fr; }
-      .book-grid { grid-template-columns: 1fr; }
-      .language-grid { grid-template-columns: 1fr; gap: 32px; }
-      .toolchain-grid { grid-template-columns: 1fr 1fr; }
-      .footer-inner { grid-template-columns: 1fr 1fr; }
+      .hero .wrap, .split { grid-template-columns: 1fr; }
+      .g3, .g4 { grid-template-columns: repeat(2, 1fr); }
+      .cmd-grid { grid-template-columns: repeat(2, 1fr); }
+      .foot { grid-template-columns: 1fr 1fr; }
     }
-    @media (max-width: 640px) {
-      nav {
-        display: none;
-        flex-direction: column;
-        position: absolute;
-        top: 60px;
-        left: 0;
-        right: 0;
-        background: #fff;
-        border-bottom: 1px solid var(--line);
-        padding: 14px 24px 18px;
-        gap: 12px;
-        align-items: flex-start;
-      }
-      nav.show { display: flex; }
-      .hamburger { display: block; }
-      .features-grid, .get-started-grid, .toolchain-grid { grid-template-columns: 1fr; }
-      .os-picker { grid-template-columns: 1fr; }
-      .tutorial-grid { grid-template-columns: 1fr; }
-      .footer-inner { grid-template-columns: 1fr; }
-      .section-block { padding: 48px 20px; }
-      .hero h1 { font-size: 1.7rem; }
+    @media (max-width: 620px) {
+      .nav nav { display: none; }
+      .hamb { display: block; }
+      .nav.open nav { display: flex; position: absolute; top: 64px; left: 0; right: 0; background: white; padding: 14px 24px; border-bottom: 1px solid var(--line); }
+      .g3, .g4, .g2, .cmd-grid, .foot { grid-template-columns: 1fr; }
+      .hero .wrap { padding-top: 50px; padding-bottom: 50px; }
     }
   </style>
 </head>
 <body>
 
-  <header class="site-header">
-    <div class="header-inner">
-      <a href="#" class="logo">JTS GO</a>
-      <nav id="nav">
-        <a href="#features">Features</a>
-        <a href="#language">Language</a>
-        <a href="https://jts-playground.pages.dev/">Playground</a>
-        <a href="#tutorials">Tutorials</a>
-        <a href="#install">Install</a>
-        <a href="#book">Book</a>
-        <a href="#toolchain">Toolchain</a>
-        <a href="docs.html">Docs</a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/releases" target="_blank" rel="noopener">Releases</a>
-      </nav>
-      <button class="hamburger" onclick="document.getElementById('nav').classList.toggle('show')">Menu</button>
-    </div>
-  </header>
+<header>
+  <div class="nav" id="nav">
+    <a class="brand" href="#"><img src="assets/logo-48.png" alt=""> JTS GO</a>
+    <nav>
+      <a href="#features">Why JTS</a>
+      <a href="#language">Language</a>
+      <a href="https://jts-playground.pages.dev/">Playground</a>
+      <a href="docs.html">Docs</a>
+      <a href="#tutorials">Learn</a>
+      <a href="#install">Install</a>
+      <a class="cta" href="https://github.com/jayaswinjay-web/jtsdk">GitHub</a>
+    </nav>
+    <button class="hamb" onclick="document.getElementById('nav').classList.toggle('open')">Menu</button>
+  </div>
+</header>
 
-  <section class="hero">
-    <div class="hero-grid">
+<section class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <div class="mono-label">JTS GO · bytecode language</div>
+      <h1>Write less.<br><span>Run anywhere.</span></h1>
+      <p class="lede">A clear, beginner-friendly language with a bytecode VM, a real desktop IDE, and a compiler that runs entirely in your browser. No setup, no package maze — just <code>say("hello")</code> and go.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="https://jts-playground.pages.dev/">▶ Try the online compiler</a>
+        <a class="btn btn-ghost" href="#install">Get started</a>
+      </div>
+      <div class="hero-facts">
+        <span><b>Free</b> &amp; open source</span>
+        <span><b>One binary</b> toolchain</span>
+        <span><b>In-browser</b> WASM</span>
+        <span><b>Apache-2.0</b></span>
+      </div>
+    </div>
+    <div class="code-card">
+      <div class="code-bar"><i class="dot"></i><i class="dot"></i><i class="dot"></i><span class="file">hello.jts</span></div>
+<pre><span class="cmt"># bring a scroll only when you need it</span>
+<span class="kw">bring</span> math
+
+<span class="kw">func</span> fib(<span class="kw">n</span>)
+    <span class="kw">if</span> n &lt;= 1
+        <span class="kw">return</span> n
+    <span class="kw">end</span>
+    <span class="kw">return</span> fib(n - 1) + fib(n - 2)
+<span class="kw">end</span>
+
+<span class="kw">for</span> i <span class="kw">of</span> 0 <span class="kw">to</span> 10
+    <span class="kw">say</span>(fib(i))
+<span class="kw">end</span>
+
+<span class="kw">say</span>(<span class="str">"factorial(5) = "</span> + str(factorial(<span class="num">5</span>)))</pre>
+      <div class="out">0 1 1 2 3 5 8 13 21 34 55<br>factorial(5) = 120</div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="features">
+  <div class="wrap">
+    <div class="head">
+      <div class="mono-label">Why JTS GO</div>
+      <h2>Simple to learn. Serious when you need it.</h2>
+      <p>Designed for a first program and capable of real projects — with the same syntax in the terminal, the IDE, and the browser.</p>
+    </div>
+    <div class="grid g3">
+      <div class="card pillar">
+        <span class="ic">🌱</span>
+        <h3>Readable by default</h3>
+        <p><code>say</code>, <code>ask</code>, <code>of</code>, and <code>void</code> replace cryptic symbols. Blocks close with <code>end</code>. A beginner can be productive in an afternoon.</p>
+      </div>
+      <div class="card pillar">
+        <span class="ic">⚙️</span>
+        <h3>Bytecode, not guesswork</h3>
+        <p>Compile to <code>.jbc</code> bytecode, inspect it, or build a standalone executable. Exact 64-bit integers, catchable errors, and a mark-sweep GC come standard.</p>
+      </div>
+      <div class="card pillar">
+        <span class="ic">🧰</span>
+        <h3>Tooling that ships</h3>
+        <p>Profiler, benchmark runner, formatter, linter, language server, package manager, tests, and a native Windows IDE — all in the one <code>jts</code> binary.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block alt" id="language">
+  <div class="wrap split">
+    <div>
+      <div class="mono-label">Explicit modules</div>
+      <h2 style="font-size:2.1rem;letter-spacing:-.03em">Nothing is loaded behind your back.</h2>
+      <p style="color:var(--muted);margin-top:12px">JTS GO keeps built-in natives always available, but standard-library <em>scrolls</em> are ordinary <code>.jts</code> files. They enter your program only when you say <code>bring</code>. This is true in the native compiler, the REPL, and the browser playground.</p>
+      <div class="note">No hidden prelude. No surprise globals. <code>bring math</code> adds <code>math.factorial</code>; until then that name does not exist — a catchable <code>Undefined variable</code> error tells you exactly what to import.</div>
+    </div>
+    <div>
+      <div class="code-inline"><span class="cmt"># Natives need no import</span>
+<span class="kw">say</span>(sqrt(<span class="num">16</span>))        <span class="cmt"># 4</span>
+
+<span class="cmt"># Scroll functions need `bring`</span>
+<span class="kw">say</span>(factorial(<span class="num">5</span>))    <span class="cmt"># error: undefined</span>
+
+<span class="kw">bring</span> math
+<span class="kw">say</span>(factorial(<span class="num">5</span>))    <span class="cmt"># 120</span>
+<span class="kw">say</span>(math.log2(<span class="num">8</span>))   <span class="cmt"># 3</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap">
+    <div class="head">
+      <div class="mono-label">Language</div>
+      <h2>Modern features, small surface.</h2>
+      <p>Generics, classes, typed containers, regex and threads are part of the language — not a stack of third-party packages.</p>
+    </div>
+    <div class="grid g3">
+      <div class="card"><span class="ic">◇</span><h3>Generics &amp; OOP</h3><p><code>func identity&lt;T&gt;</code>, abstract classes, virtual/override, namespaces, operator overloading, and finalizers.</p></div>
+      <div class="card"><span class="ic">⌘</span><h3>Regex &amp; collections</h3><p>Text-first regex with capture groups, plus <code>map_list</code>, <code>filter_list</code>, <code>sort_by</code> and typed containers.</p></div>
+      <div class="card"><span class="ic">↗</span><h3>Threads &amp; atomics</h3><p>Real OS threads and atomic counters in native builds; the same code runs synchronously in the browser.</p></div>
+      <div class="card"><span class="ic">🖥</span><h3>Native GUI</h3><p>Windows widgets — buttons, sliders, checkboxes, progress bars and combo boxes — with event callbacks.</p></div>
+      <div class="card"><span class="ic">🌐</span><h3>Network &amp; files</h3><p>HTTP servers and HTTPS requests, JSON, filesystem helpers, and MEMFS file I/O in the browser.</p></div>
+      <div class="card"><span class="ic">📐</span><h3>ML built-ins</h3><p>Tensors, matrices, <code>matmul</code>, <code>sigmoid</code>, <code>relu</code> and MSE loss without installing a framework.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="block alt">
+  <div class="wrap">
+    <div class="head">
+      <div class="mono-label">Try it</div>
+      <h2>Your first program is one click away.</h2>
+      <p>The online compiler runs a real WebAssembly build of the JTS VM. Type code, press Run, and type program input right in the terminal.</p>
+    </div>
+    <div class="cta-band">
       <div>
-        <img src="assets/logo-512.png" alt="JTS GO" style="width:128px;height:128px;margin-bottom:18px;">
-        <h1>Programming that gets out of your way.</h1>
-        <p>JTS GO is a bytecode-compiled language with one installer, zero configuration, and an IDE built in. From <code>say("Hello")</code> to ML models and web servers — no <code>pip</code>, no <code>PATH</code> hell.</p>
-        <div class="hero-links">
-          <a href="https://jts-playground.pages.dev/" class="btn">Try Online Compiler</a>
-          <a href="#install" class="link">Get Started</a>
-          <a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener" class="link">View on GitHub</a>
-        </div>
-        <div style="margin-top:20px; display:flex; gap:10px; flex-wrap:wrap;">
-          <img src="https://img.shields.io/badge/Windows-Installer-0078d4?logo=windows&logoColor=white" alt="Windows Installer">
-          <img src="https://img.shields.io/npm/v/@jaytechsolutions/jts-go?logo=npm&logoColor=white" alt="npm">
-          <img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License">
-          <img src="https://img.shields.io/github/stars/jayaswinjay-web/jtsdk?style=social" alt="GitHub stars">
-        </div>
+        <h2>Open the JTS GO Playground</h2>
+        <p>No install, no account, no server. Hosted free on Cloudflare Pages.</p>
       </div>
-      <div class="code-panel">
-        <div class="code-head">demo.jts</div>
-        <pre># demo.jts — your first program
-func fib(n)
-    if n &lt;= 1
-        return n
-    end
-    return fib(n - 1) + fib(n - 2)
-end
+      <a class="btn" href="https://jts-playground.pages.dev/">Launch compiler →</a>
+    </div>
+  </div>
+</section>
 
-for i of 0 to 10
-    say(fib(i))
-end</pre>
+<section class="block" id="toolchain">
+  <div class="wrap">
+    <div class="head">
+      <div class="mono-label">Toolchain</div>
+      <h2>Three commands, every stage.</h2>
+      <p>One <code>jts</code> executable covers the whole development loop.</p>
+    </div>
+    <div class="cmd-grid">
+      <div class="cmd"><code>jts run main.jts</code><span>compile &amp; execute</span></div>
+      <div class="cmd"><code>jts build main.jts</code><span>emit .jbc bytecode</span></div>
+      <div class="cmd"><code>jts test tests</code><span>run the test suite</span></div>
+      <div class="cmd"><code>jts profile main.jts</code><span>call/instruction profile</span></div>
+      <div class="cmd"><code>jts bench main.jts</code><span>repeat &amp; time a script</span></div>
+      <div class="cmd"><code>jts pkg add name src</code><span>install a scroll package</span></div>
+      <div class="cmd"><code>jts lsp</code><span>editor language server</span></div>
+      <div class="cmd"><code>jts build --exe main.jts</code><span>standalone executable</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="block alt" id="install">
+  <div class="wrap split">
+    <div>
+      <div class="mono-label">Get started</div>
+      <h2 style="font-size:2.1rem;letter-spacing:-.03em">From zero to running in under a minute.</h2>
+      <div class="steps" style="margin-top:22px">
+        <div class="step"><b>Try it in the browser</b><span>Open the playground and run the example without installing anything.</span></div>
+        <div class="step"><b>Install the toolchain</b><span>Use npm, or download a prebuilt binary for Windows, macOS or Linux.</span></div>
+        <div class="step"><b>Install the IDE (Windows)</b><span>The one-click setup bundles the compiler, scrolls, tutorials and editor.</span></div>
       </div>
     </div>
-  </section>
+    <div>
+      <div class="code-inline"><span class="cmt"># npm (all platforms)</span>
+npm install -g @jaytechsolutions/jts-go
 
-  <section class="section-block alt" id="features">
-    <div class="container">
-      <div class="section-label">Features</div>
-      <h2 class="section-title">Everything you need. Nothing you don't.</h2>
-      <p class="section-subtitle">Designed for absolute beginners, powerful enough for real projects.</p>
-      <div class="features-grid">
-        <div class="feature-cell">
-          <h3>Lists, Dicts &amp; Sets</h3>
-          <p>First-class collections with <code>[1, 2, 3]</code>, <code>{"key": "value"}</code>, and <code>{1, 2, 3}</code> — with set union, intersection, and difference.</p>
-        </div>
-        <div class="feature-cell">
-          <h3>Closures &amp; Functions</h3>
-          <p>First-class functions with recursion and closures. Nested functions capture their surrounding scope.</p>
-        </div>
-        <div class="feature-cell">
-          <h3>Bitwise Operators</h3>
-          <p><code>&amp;</code>, <code>|</code>, <code>^</code>, <code>~</code>, <code>&lt;&lt;</code>, <code>&gt;&gt;</code> with compound assignments. Plus <code>is</code>, <code>del</code>, and <code>assert</code>.</p>
-        </div>
-        <div class="feature-cell">
-          <h3>Classes &amp; Inheritance</h3>
-          <p>Classes, methods, and inheritance with <code>extends</code> and <code>self</code>. Clean OOP out of the box.</p>
-        </div>
-        <div class="feature-cell">
-          <h3>Machine Learning Built-ins</h3>
-          <p>Tensors, matrices, matmul, sigmoid, relu, and MSE loss — built directly into the language.</p>
-        </div>
-        <div class="feature-cell">
-          <h3>HTTP Server</h3>
-          <p>Spin up an HTTP server with <code>http_server()</code> and make requests with <code>http_request()</code>.</p>
-        </div>
-        <div class="feature-cell">
-          <h3>Try, Catch, Finally</h3>
-          <p>List comprehensions, <code>try / catch / finally / throw</code>, and graceful error handling.</p>
-        </div>
-        <div class="feature-cell">
-          <h3>Scrolls</h3>
-          <p>Reusable library files loaded with <code>bring</code>. A standard library ships with the kit.</p>
-        </div>
-        <div class="feature-cell">
-          <h3>VS Code Debugger</h3>
-          <p>Breakpoints, step in/out/over, and variable inspection inside VS Code.</p>
-        </div>
-      </div>
+<span class="cmt"># write &amp; run</span>
+say <span class="str">"Hello, JTS GO"</span> &gt; hello.jts
+jts hello.jts
+
+<span class="cmt"># or build a project</span>
+jts init &amp;&amp; jts run main.jts</div>
+      <p style="margin-top:16px;color:var(--muted);font-size:.9rem">Prefer a binary? <a href="https://github.com/jayaswinjay-web/jtsdk/releases/latest">Download for your OS →</a></p>
     </div>
-  </section>
+  </div>
+</section>
 
-  <section class="section-block" id="language">
-    <div class="container">
-      <div class="section-label">Language</div>
-      <h2 class="section-title">Clean, minimal, readable</h2>
-      <div class="language-grid">
-        <div>
-          <p>Blocks close with <code>end</code>, everything is an expression, and the standard library covers everyday tasks.</p>
-          <div class="code-panel">
-            <div class="code-head">features.jts</div>
-            <pre># features.jts — sets and comprehension
-primes = {2, 3, 5, 7, 11}
-odds   = set([1, 3, 5, 7, 9])
-
-say(primes &amp; odds)   # {5, 7}
-say(primes | odds)   # {1, 2, 3, 5, 7, 9, 11}
-say(5 &amp; 3)           # 1
-
-assert 3 of primes
-del odds</pre>
-          </div>
-        </div>
-        <div>
-          <ul class="language-list">
-            <li><span class="dot"></span><span><code>x = 42</code> — dynamic variables, no type declarations</span></li>
-            <li><span class="dot"></span><span><code>func name(args) ... end</code> — clean function syntax</span></li>
-            <li><span class="dot"></span><span><code>for x of 0 to N</code> and <code>while</code> loops</span></li>
-            <li><span class="dot"></span><span><code>if / elif / else</code> conditionals</span></li>
-            <li><span class="dot"></span><span><code>class / extends / new / self</code> OOP with inheritance</span></li>
-            <li><span class="dot"></span><span><code>try / catch / finally / throw</code> exceptions</span></li>
-            <li><span class="dot"></span><span><code>say</code>, <code>ask</code>, <code>len</code>, <code>type</code> built-ins</span></li>
-            <li><span class="dot"></span><span><code>bring scroll_name</code> package system</span></li>
-            <li><span class="dot"></span><span><code>#</code> single-line comments</span></li>
-          </ul>
-        </div>
-      </div>
+<section class="block" id="tutorials">
+  <div class="wrap">
+    <div class="head">
+      <div class="mono-label">Learn</div>
+      <h2>A twelve-step ladder, not a wall of docs.</h2>
+      <p>Every tutorial is a runnable program with a challenge at the end. The book and reference go deeper when you are ready.</p>
     </div>
-  </section>
-
-  <section class="section-block alt" id="tutorials">
-    <div class="container">
-      <div class="section-label">Tutorials</div>
-      <h2 class="section-title">Learn by running code</h2>
-      <p class="section-subtitle">A 12-part hands-on ladder — from "Hello, World!" to machine learning and web servers. Every tutorial is a runnable program with a challenge at the end.</p>
-      <div class="tutorial-grid">
-        <div class="tutorial-cell">
-          <div class="num">01</div>
-          <h3><a href="tutorials/01_hello.jts" target="_blank" rel="noopener">Hello, World!</a></h3>
-          <p><code>say</code> and your first program.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">02</div>
-          <h3><a href="tutorials/02_variables_math.jts" target="_blank" rel="noopener">Variables and Math</a></h3>
-          <p>Variables, arithmetic, <code>str()</code>.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">03</div>
-          <h3><a href="tutorials/03_conditionals.jts" target="_blank" rel="noopener">Conditionals</a></h3>
-          <p><code>if</code> / <code>elif</code> / <code>else</code>.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">04</div>
-          <h3><a href="tutorials/04_loops.jts" target="_blank" rel="noopener">Loops</a></h3>
-          <p><code>for</code> / <code>while</code>, break &amp; continue.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">05</div>
-          <h3><a href="tutorials/05_strings.jts" target="_blank" rel="noopener">Strings</a></h3>
-          <p>Methods and the <code>strings</code> scroll.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">06</div>
-          <h3><a href="tutorials/06_functions.jts" target="_blank" rel="noopener">Functions</a></h3>
-          <p><code>func</code>, <code>return</code>, recursion.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">07</div>
-          <h3><a href="tutorials/07_lists.jts" target="_blank" rel="noopener">Lists</a></h3>
-          <p>Indexing, methods, the <code>lists</code> scroll.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">08</div>
-          <h3><a href="tutorials/08_dicts_sets.jts" target="_blank" rel="noopener">Dicts and Sets</a></h3>
-          <p>Key-value pairs and unique collections.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">09</div>
-          <h3><a href="tutorials/09_classes.jts" target="_blank" rel="noopener">Classes</a></h3>
-          <p>OOP, <code>extends</code>, and <code>super</code>.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">10</div>
-          <h3><a href="tutorials/10_files_json.jts" target="_blank" rel="noopener">Files and JSON</a></h3>
-          <p>Read/write files, <code>bring json</code>.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">11</div>
-          <h3><a href="tutorials/11_errors.jts" target="_blank" rel="noopener">Errors</a></h3>
-          <p><code>throw</code> and <code>try/catch/finally</code>.</p>
-        </div>
-        <div class="tutorial-cell">
-          <div class="num">12</div>
-          <h3><a href="tutorials/12_ml_web.jts" target="_blank" rel="noopener">ML and Web</a></h3>
-          <p><code>sigmoid</code>, <code>mse</code>, <code>http_server</code>.</p>
-        </div>
-      </div>
-      <p class="section-subtitle" style="margin-bottom:0;">Run any tutorial with <code>jts tutorials/01_hello.jts</code>. See the <a href="https://github.com/jayaswinjay-web/jtsdk/tree/main/docs/tutorials.md" target="_blank" rel="noopener">tutorial index</a> for details.</p>
+    <div class="grid g4">
+      <div class="card"><h3>01 · Hello</h3><p><code>say</code>, files, and the first run.</p></div>
+      <div class="card"><h3>04 · Loops</h3><p><code>for…of</code>, <code>while</code>, break and continue.</p></div>
+      <div class="card"><h3>07 · Lists</h3><p>Indexing, methods and the lists scroll.</p></div>
+      <div class="card"><h3>09 · Classes</h3><p><code>class</code>, <code>extends</code>, <code>self</code> and <code>super</code>.</p></div>
+      <div class="card"><h3>11 · Errors</h3><p><code>throw</code> and catchable <code>try/catch/finally</code>.</p></div>
+      <div class="card"><h3>12 · ML &amp; Web</h3><p><code>sigmoid</code>, <code>mse</code>, and HTTP servers.</p></div>
+      <div class="card"><a href="docs.html"><h3>Docs hub →</h3></a><p>Every guide, reference and tool manual in one place.</p></div>
+      <div class="card"><a href="https://github.com/jayaswinjay-web/jtsdk/tree/main/book"><h3>The book →</h3></a><p>A structured reference with worked examples.</p></div>
     </div>
-  </section>
+  </div>
+</section>
 
-  <section class="section-block alt" id="install">
-    <div class="container">
-      <div class="section-label">Get Started</div>
-      <h2 class="section-title">Up and running in seconds</h2>
-      <p class="section-subtitle">Works on Windows, macOS, and Linux.</p>
-      <div class="get-started-grid">
-        <div class="step">
-          <div class="step-num">1</div>
-          <h3>npm Install (All Platforms)</h3>
-          <p>Works on Windows, macOS, and Linux. Requires Node.js v14+.</p>
-          <div class="cmd">npm install -g @jaytechsolutions/jts-go</div>
-        </div>
-        <div class="step">
-          <div class="step-num">2</div>
-          <h3>Download for Your OS</h3>
-          <p>Windows gets the full JTS IDE with the SDK, tutorials, scrolls, and examples bundled. macOS and Linux ship as a CLI binary. No Node.js needed.</p>
-          <div class="os-picker">
-            <a class="os-btn" href="https://github.com/jayaswinjay-web/jtsdk/releases/download/v0.9.3-beta/JTS-IDE-Setup.exe">Windows<span>IDE + SDK installer</span></a>
-            <a class="os-btn" href="https://github.com/jayaswinjay-web/jtsdk/releases/download/v0.9.3-beta/jts-linux-x64.tar.gz">Linux<span>CLI binary</span></a>
-            <a class="os-btn" href="https://github.com/jayaswinjay-web/jtsdk/releases/download/v0.9.3-beta/jts-darwin-arm64.tar.gz">macOS<span>CLI binary</span></a>
-          </div>
-          <p class="note">Windows CLI only? Grab <a class="external" href="https://github.com/jayaswinjay-web/jtsdk/releases/download/v0.9.3-beta/jts-win32-x64.zip">jts-win32-x64.zip</a> instead.</p>
-        </div>
-        <div class="step">
-          <div class="step-num">3</div>
-          <h3>Build from Source</h3>
-          <p>One command compiles the runtime with any C11 compiler. See the <a href="https://github.com/jayaswinjay-web/jtsdk#readme" target="_blank" rel="noopener">README</a> for details.</p>
-          <div class="cmd">jts hello.jts</div>
-        </div>
+<section class="block" id="book">
+  <div class="wrap">
+    <div class="cta-band">
+      <div>
+        <h2>Read the docs, then write the code.</h2>
+        <p>Language spec, advanced features, regex and algorithms, tooling, GUI widgets, and the complete built-in reference.</p>
       </div>
+      <a class="btn" href="docs.html">Open documentation →</a>
     </div>
-  </section>
+  </div>
+</section>
 
-  <section class="section-block" id="toolchain">
-    <div class="container">
-      <div class="section-label">Toolchain</div>
-      <h2 class="section-title">Three commands, every stage</h2>
-      <p class="section-subtitle">From source to bytecode to execution — all in your terminal.</p>
-      <div class="toolchain-grid">
-        <div class="tool-cell">
-          <code>jts</code>
-          <p>Compile and run a <code>.jts</code> file in one step</p>
-        </div>
-        <div class="tool-cell">
-          <code>jtsc</code>
-          <p>Compile source to <code>.jbc</code> bytecode</p>
-        </div>
-        <div class="tool-cell">
-          <code>jtsvm</code>
-          <p>Execute compiled bytecode directly</p>
-        </div>
-        <div class="tool-cell">
-          <code>--update</code>
-          <p>Update to the latest release from GitHub</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="section-block alt" id="book">
-    <div class="container">
-      <div class="section-label">Learn</div>
-      <h2 class="section-title">Books</h2>
-      <p class="section-subtitle">A comprehensive reference and a hands-on tutorial companion.</p>
-      <div class="book-grid">
-        <div class="book-cell">
-          <img src="assets/logo-512.png" alt="JTS GO Programming Language book">
-          <h3>The JTS GO Programming Language</h3>
-          <p>149-page comprehensive reference and learning guide. From syntax basics to machine learning, web development, and the complete standard library. Every concept with verified code examples and output.</p>
-          <a class="btn" href="https://github.com/jayaswinjay-web/jtsdk/raw/main/book/JTS-GO-Programming-Language.pdf" download>Download Reference Book</a>
-        </div>
-        <div class="book-cell">
-          <img src="assets/logo-512.png" alt="JTS GO Tutorials book">
-          <h3>JTS GO Tutorials: Learn by Doing</h3>
-          <p>18-page hands-on companion. Twelve step-by-step programs from Hello, World! to machine learning and web servers. Every tutorial is a complete, runnable file you can run as-is.</p>
-          <a class="btn" href="https://github.com/jayaswinjay-web/jtsdk/raw/main/book/JTS-GO-Tutorials.pdf" download>Download Tutorial Book</a>
-        </div>
-      </div>
-      <div style="text-align:center; margin-top:24px;">
-        <a class="link" href="https://github.com/jayaswinjay-web/jtsdk/tree/main/book" target="_blank" rel="noopener">View Book Source</a>
-      </div>
-    </div>
-  </section>
-
-  <footer class="site-footer">
-    <div class="footer-inner">
-      <div class="footer-brand">
-      <a href="#" class="logo"><img src="assets/logo-512.png" alt="JTS GO" style="height:40px;width:40px;vertical-align:-6px;margin-right:8px;">JTS GO</a>
+<footer>
+  <div class="wrap">
+    <div class="foot">
+      <div>
+        <a class="brand" href="#"><img src="assets/logo-48.png" alt=""> JTS GO</a>
         <p>A modern programming language with a bytecode virtual machine. Designed for clarity, built for speed. Made by SETHUPATHI TECHNOLOGIES LLP.</p>
-        <p style="margin-top:10px;"><a href="https://jts-playground.pages.dev/">Try the online JTS GO compiler</a></p>
+        <a href="https://jts-playground.pages.dev/">Try the online compiler →</a>
       </div>
-      <div class="footer-col">
-        <h4>Install</h4>
-        <a href="#install">Getting Started</a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/releases/latest" target="_blank" rel="noopener">Download Binaries</a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/releases" target="_blank" rel="noopener">All Releases</a>
-      </div>
-      <div class="footer-col">
-        <h4>Resources</h4>
-        <a href="#language">Language Guide</a>
-        <a href="#tutorials">Tutorials</a>
-        <a href="#book">Book (PDF)</a>
-        <a href="docs.html">Documentation</a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/tree/main/examples" target="_blank" rel="noopener">Examples</a>
-      </div>
-      <div class="footer-col">
-        <h4>Company</h4>
-        <a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/issues" target="_blank" rel="noopener">Issue Tracker</a>
-        <a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
-      </div>
+      <div><h4>Start</h4><a href="#install">Install</a><a href="https://jts-playground.pages.dev/">Playground</a><a href="https://github.com/jayaswinjay-web/jtsdk/releases/latest">Download</a></div>
+      <div><h4>Learn</h4><a href="docs.html">Documentation</a><a href="#tutorials">Tutorials</a><a href="#book">Books</a></div>
+      <div><h4>Project</h4><a href="https://github.com/jayaswinjay-web/jtsdk">GitHub</a><a href="https://github.com/jayaswinjay-web/jtsdk/issues">Issues</a><a href="https://github.com/jayaswinjay-web/jtsdk/blob/main/LICENSE">License</a></div>
     </div>
-    <div class="footer-bottom">
-      <span>&copy; 2026 JTS GO. SETHUPATHI TECHNOLOGIES LLP.</span>
-      <span><a href="https://github.com/jayaswinjay-web/jtsdk" target="_blank" rel="noopener">jayaswinjay-web/jtsdk</a> · v0.9.3-beta</span>
+    <div class="bottom">
+      <span>© 2026 JTS GO. SETHUPATHI TECHNOLOGIES LLP.</span>
+      <span>jayaswinjay-web/jtsdk · v0.9.3-beta · made with care in Tamil Nadu</span>
     </div>
-  </footer>
+  </div>
+</footer>
 
 </body>
 </html>

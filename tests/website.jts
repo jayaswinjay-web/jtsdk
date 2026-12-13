@@ -13,7 +13,7 @@ part5 = "<section> <h2>ML/AI of 3 Lines</h2> <pre><code> m1 = matrix([[1, 2], [3
 
 part6 = "<section id='install'> <h2>Install</h2> <div class='install-box'> <p style='margin-bottom:15px; color:#aaa;'>Install with npm:</p> <code>npm install -g @jaytechsolutions/jts-go</code> <p style='margin-top:20px; color:#aaa;'>Then run any .jts file:</p> <code>jts your_program.jts</code> </div> <ul class='fl' style='max-width:500px; margin:30px auto;'> <li>Windows support (x64)</li> <li>One command to install</li> <li>No setup required</li> <li>Free to use</li> </ul> </section> "
 
-part7 = "<footer> <p>JTS GO v2.0 | Made by <a href='https://github.com/jayaswinjay-web'>Jayaswin Jay</a></p> <p style='margin-top:10px;'>Copyright 2025-2026 JayTechSolutions. All Rights Reserved.</p> </footer> </body> </html>"
+part7 = "<footer> <p>JTS GO v2.0 | Made by <a href='https://github.com/jayaswinjay-web'>Jayaswin Jay</a></p> <p style='margin-top:10px;'>Copyright 2025-2026 SETHUPATHI TECHNOLOGIES LLP. All Rights Reserved.</p> </footer> </body> </html>"
 
 html = part1 + part2 + part3 + part4 + part5 + part6 + part7
 

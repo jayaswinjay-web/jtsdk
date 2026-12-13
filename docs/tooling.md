@@ -158,6 +158,9 @@ bring mathx
 say(mathx.square(7))    # 49
 ```
 
+Nothing is loaded automatically — `bring` is required in the CLI, the REPL and
+the browser. See [Scrolls and Explicit Imports](scrolls.md).
+
 ### Inspect and maintain
 
 ```bash

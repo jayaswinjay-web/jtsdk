@@ -1,0 +1,42 @@
+name: Deploy Playground to STAGING
+
+on:
+  push:
+    branches: [staging]
+    paths:
+      - 'playground/**'
+      - 'scrolls/**'
+      - 'src/**'
+      - 'scripts/build-wasm.*'
+      - '.github/workflows/deploy-playground-staging.yml'
+      - 'wrangler.toml'
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy-staging:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.74'
+          actions-cache-folder: 'emsdk-cache'
+
+      - name: Build WASM runtime
+        run: sh scripts/build-wasm.sh
+
+      - name: Guard optional __wasm_call_ctors export
+        run: sed -i 's/wasmExports\["__wasm_call_ctors"\]();/if(wasmExports["__wasm_call_ctors"])wasmExports["__wasm_call_ctors"]();/' playground/jts.js
+
+      - name: Deploy to Cloudflare Pages (staging)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy playground --project-name=jts-playground-staging

@@ -303,7 +303,7 @@ for variable of start to end
 end
 ```
 
-- Range is **inclusive** on both ends: `for i of 0 to 5` visits 0, 1, 2, 3, 4, 5
+- Range is **end-exclusive** (Python-style `range`): `for i of 0 to 5` visits 0, 1, 2, 3, 4
 - Increments by 1 each iteration
 - Works with negative ranges (counts down): `for i of 10 to 0`
 
@@ -741,6 +741,21 @@ These functions are always available. No imports needed.
 | `read_file` | `read_file(path)` | `string` | Read file contents |
 | `write_file` | `write_file(path, content)` | `boolean` | Write to file; `true` on success |
 
+### GUI (Windows desktop)
+
+| Function | Signature | Returns | Description |
+|----------|-----------|---------|-------------|
+| `win` | `win(title, w, h)` | `number` | Create a window (handle) |
+| `btn` | `btn(parent, text, x, y, w, h)` | `number` | Create a button |
+| `lbl` | `lbl(parent, text, x, y, w, h)` | `number` | Create a label |
+| `txt` | `txt(parent, text, x, y, w, h)` | `number` | Create a text box |
+| `on` | `on(widget, callback)` | `void` | Wire a button click to a function |
+| `show` | `show(window)` | `void` | Show the window (blocking until closed) |
+| `set_text` | `set_text(widget, text)` | `void` | Set a widget's text |
+| `get_text` | `get_text(widget)` | `string` | Read a widget's text |
+
+Callbacks that mutate a top-level number must use `+=` (or `-=`, etc.). Plain `clicks = clicks + 1` creates a local and does not update the outer variable.
+
 ### `ask()` Auto-Parsing
 
 | User enters | `ask()` returns |
@@ -1026,14 +1041,16 @@ super_expr      = "super" "." IDENTIFIER "(" [ arg_list ] ")" ;
 builtin_call    = ( "len" | "type" | "ask" | "append" | "number" | "str"
                   | "say" | "math" | "sqrt" | "tensor" | "matrix" | "matmul"
                   | "sigmoid" | "relu" | "mse" | "read_file" | "write_file"
-                  | "http_server" | "http_start" | "http_request" )
+                  | "http_server" | "http_start" | "http_request"
+                  | "win" | "btn" | "lbl" | "txt" | "on" | "show"
+                  | "set_text" | "get_text" )
                   "(" [ arg_list ] ")" ;
 arg_list        = expression { "," expression } ;
 ```
 
 ## 21. Scrolls (Packages)
 
-Scrolls are JTS GO's package/library mechanism. A scroll is a `.jts` file that exports globals (functions, constants, dicts) for reuse. Scrolls are loaded with the `bring` keyword.
+Scrolls are JTS GO's package/library mechanism. A scroll is a `.jts` file that exports globals (functions, constants, dicts) for reuse. **No scroll is ever loaded automatically.** A program must use the `bring` keyword to load one; built-in natives such as `say`, `sqrt` and `json_parse` are always available and do not need `bring`. The browser playground embeds the standard scroll sources into its in-memory filesystem, but still executes them only on an explicit `bring`.
 
 ### 21.1 Syntax
 
@@ -1086,6 +1103,6 @@ JTS ships with scrolls in the `scrolls/` directory:
 | `os` | get_env, current_dir, program_args, file_read, file_write, file_exists |
 | `time` | sleep_ms, epoch, stamp, stamp_utc, today, clock_time |
 
-Note: top-level `sin`, `cos`, `tan`, `log`, `exp`, `sqrt`, `file_exists` are also builtin natives, so `math.sin(x)` and `sin(x)` both work.
+Note: top-level `sin`, `cos`, `tan`, `log`, `exp`, `sqrt`, `file_exists` are also builtin natives, so `math.sin(x)` and `sin(x)` both work. Natives work with no `bring`; scroll functions such as `factorial` and `is_palindrome` work only after `bring math` / `bring strings`. In the browser the same files are available in MEMFS, so `bring math` works there too, but nothing is executed until the program says so.
 
 

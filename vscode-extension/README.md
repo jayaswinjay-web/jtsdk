@@ -167,6 +167,6 @@ MIT — see [LICENSE](LICENSE).
 
 <div align="center">
 
-**JTS GO Extension v0.9.3** — built by [JayTech Solutions](https://github.com/jayaswinjay-web)
+**JTS GO Extension v0.9.3** — built by [SETHUPATHI TECHNOLOGIES LLP](https://github.com/jayaswinjay-web)
 
 </div>

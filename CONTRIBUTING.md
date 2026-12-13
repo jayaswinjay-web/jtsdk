@@ -176,6 +176,6 @@ Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `chore`, `build`.
 <div align="center">
 
 **JTS GO — The easiest programming language to learn.**  
-Made with passion by [JayTech Solutions](https://github.com/jayaswinjay-web).
+Made with passion by [SETHUPATHI TECHNOLOGIES LLP](https://github.com/jayaswinjay-web).
 
 </div>

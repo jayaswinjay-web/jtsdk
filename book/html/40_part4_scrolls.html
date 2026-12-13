@@ -8,7 +8,10 @@ available to your program.</p>
 
 <h2>25.2 Bringing a Scroll: <code>bring</code></h2>
 <p>To use a standard-library scroll, write <code>bring name</code> near the top of your program. The scroll's
-functions become available under a namespace with the same name:</p>
+functions become available under a namespace with the same name. JTS GO never pre-loads scrolls: without the
+<code>bring</code> line, <code>factorial(5)</code> is an <code>Undefined variable</code> error. Built-in natives
+such as <code>say</code>, <code>sqrt</code> and <code>json_parse</code> are always present and need no import. The
+browser compiler embeds the same scroll files, but executes them only when your program says <code>bring</code>.</p>
 <pre><code>bring math
 bring strings
 
