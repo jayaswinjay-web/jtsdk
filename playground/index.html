@@ -429,6 +429,10 @@ say("MSE: " + str(mse(pred, actual)))`
       aiPanel.style.display = 'block';
       aiInput.focus();
     });
+    if (location.hash === '#ai') {
+      aiPanel.style.display = 'block';
+      aiInput.focus();
+    }
     document.getElementById('aiClose').addEventListener('click', () => { aiPanel.style.display = 'none'; });
     document.getElementById('aiSend').addEventListener('click', async () => {
       const question = aiInput.value.trim();
