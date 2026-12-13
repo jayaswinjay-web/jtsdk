@@ -272,6 +272,7 @@ say("Combined flags: " + str(flags))
 | :--- | :--- |
 | [Getting Started](docs/getting-started.md) | Install, run, and build your first project |
 | [Language Specification](LANGUAGE_SPEC.md) | Complete syntax and semantics reference |
+| [Free AI Assistant](docs/ai-assistant.md) | Cloudflare-hosted JTS coding help, no sign-in or API key |
 | [Scrolls & Explicit Imports](docs/scrolls.md) | Why nothing is preloaded, `bring` syntax, natives vs scrolls, browser MEMFS, packages |
 | [Advanced Features](docs/advanced-features.md) | Generics, abstract classes, namespaces, visibility, finalizers, `defer`, operator overloading, typed containers, threads |
 | [Regex and List Algorithms](docs/regex-and-algorithms.md) | Regex syntax, replacement groups, `map_list` / `filter_list` / `sort_by` |
@@ -343,7 +344,7 @@ JTS GO ships with a comprehensive 12-stage curriculum located in `tutorials/` an
 - [x] **Native Windows Studio IDE** — F5/F6 execution, AvalonEdit syntax engine, REPL.
 - [x] **Global Distribution** — `npm` package publishing & native C++ standalone installer.
 - [x] **WASM Browser Playground** — In-browser JTS GO execution sandbox powered by WebAssembly (`playground/`, build with `scripts/build-wasm.ps1` or `scripts/build-wasm.sh`, deploy free on Cloudflare Pages).
-- [ ] **AI Assistant Integration in Studio** — Harness scaffold exists; model execution is disabled until a provider is approved.
+- [x] **AI Assistant Integration in Studio** — JTS-aware coding harness served by a free Cloudflare gateway. No sign-in, API key, or local model.
 - [ ] **Cross-Platform Studio IDE** — macOS & Linux native IDE desktop distribution.
 - [ ] **Scroll Package Registry** — Centralized package registry for sharing user-created scrolls.
 

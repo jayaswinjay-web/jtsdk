@@ -1,0 +1,10 @@
+name = "jts-ai"
+main = "src/index.js"
+compatibility_date = "2026-04-09"
+
+[ai]
+binding = "AI"
+
+[[kv_namespaces]]
+binding = "JTS_AI_LIMITS"
+id = "2f7dbebf03194c559e1e827eaaad756b"
